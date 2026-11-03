@@ -182,19 +182,23 @@ export default class LintFramework {
 					}
 
 					const targetIdentity = this.targets.get(target)!;
-					const { text, isCM, newLineIndices } = this.getTargetText(target);
+					const { text: fullText, isCM, newLineIndices } = this.getTargetText(target);
 
-					if (!text) {
+					if (!fullText) {
 						return { target: null as HTMLElement | null, lints: {} };
 					}
 
+					let text = fullText;
+
 					const language = getTargetLanguage(target);
-					if (text.length > MAX_LINT_TEXT_LENGTH) {
-						const windows =
-							target instanceof HTMLElement ? getGoogleDocsLintWindows(target, text) : [];
-						if (windows.length === 0) {
-							return { target: null as HTMLElement | null, lints: {} };
-						}
+					const windows =
+						text.length > MAX_LINT_TEXT_LENGTH && target instanceof HTMLElement
+							? getGoogleDocsLintWindows(target, text)
+							: [];
+					// Outside Google Docs, check the beginning of a text over the limit.
+					if (windows.length === 0) {
+						text = truncateForLint(text);
+					} else {
 						const lintsBySource: UnpackedLintGroups = {};
 						for (const span of windows) {
 							const windowText = text.slice(span.start, span.end);
@@ -469,6 +473,20 @@ export default class LintFramework {
 			this.lastBoxes = boxes;
 		});
 	}
+}
+
+/**
+ * Cut text longer than `MAX_LINT_TEXT_LENGTH` at the last line break or space before the limit, so the
+ * beginning of a long target is still checked and no word is cut in half.
+ */
+function truncateForLint(text: string): string {
+	if (text.length <= MAX_LINT_TEXT_LENGTH) {
+		return text;
+	}
+
+	const head = text.slice(0, MAX_LINT_TEXT_LENGTH);
+	const cut = Math.max(head.lastIndexOf('\n'), head.lastIndexOf(' '));
+	return cut > 0 ? head.slice(0, cut) : head;
 }
 
 /**
