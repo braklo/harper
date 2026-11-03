@@ -7,6 +7,7 @@ import Fa from 'svelte-fa';
 import logo from '/logo.png';
 import detectBrowserEngine from '../detectBrowserEngine';
 import { main, type PopupState } from '../PopupState';
+import transmitsNoData from '../transmitsNoData';
 import DomainReview from './DomainReview.svelte';
 import Main from './Main.svelte';
 import Onboarding from './Onboarding.svelte';
@@ -167,7 +168,7 @@ $effect(() => {
         <Link href="https://github.com/Automattic/harper" target="_blank" rel="noopener" class="text-primary">GitHub</Link>
         <Link href="https://discord.com/invite/JBqcAaKrzQ" target="_blank" rel="noopener" class="text-primary">Discord</Link>
         <Link href="https://writewithharper.com" target="_blank" rel="noopener" class="text-primary">Discover</Link>
-        {#if popupState.page === 'main'}
+        {#if popupState.page === 'main' && !transmitsNoData()}
             <button
                 type="button"
                 class="cursor-pointer text-primary hover:underline"
