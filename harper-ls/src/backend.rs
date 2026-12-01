@@ -39,10 +39,11 @@ use tower_lsp_server::lsp_types::{
     ConfigurationItem, Diagnostic, DidChangeConfigurationParams, DidChangeTextDocumentParams,
     DidChangeWatchedFilesParams, DidChangeWatchedFilesRegistrationOptions,
     DidCloseTextDocumentParams, DidOpenTextDocumentParams, ExecuteCommandOptions,
-    ExecuteCommandParams, FileChangeType, FileSystemWatcher, GlobPattern, InitializeParams,
-    InitializeResult, InitializedParams, MessageType, PublishDiagnosticsParams, Range,
-    Registration, ServerCapabilities, ServerInfo, TextDocumentSyncCapability, TextDocumentSyncKind,
-    TextDocumentSyncOptions, TextDocumentSyncSaveOptions, Uri, WatchKind,
+    ExecuteCommandParams, FileChangeType, FileSystemWatcher, GlobPattern, Hover, HoverParams,
+    HoverProviderCapability, InitializeParams, InitializeResult, InitializedParams, MarkupKind,
+    MessageType, PublishDiagnosticsParams, Range, Registration, ServerCapabilities, ServerInfo,
+    TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncOptions,
+    TextDocumentSyncSaveOptions, Uri, WatchKind,
 };
 use tower_lsp_server::{Client, LanguageServer, UriExt};
 use tracing::{error, info, warn};
@@ -60,6 +61,9 @@ pub struct Backend {
     stats: Arc<RwLock<Stats>>,
     plugins: Arc<PluginRegistry>,
     doc_state: Arc<Mutex<HashMap<Uri, DocumentState>>>,
+    /// The client's first supported hover format. `None` when it advertised none, and hover
+    /// then answers with a plain string, the shape older clients expect.
+    hover_kind: Arc<RwLock<Option<MarkupKind>>>,
     pending_diagnostic_tasks: Arc<Mutex<HashMap<Uri, tokio::task::JoinHandle<()>>>>,
 }
 
@@ -96,6 +100,7 @@ impl Backend {
             plugins: Arc::new(PluginRegistry::new()),
             config: Arc::new(RwLock::new(config)),
             doc_state: Arc::new(Mutex::new(HashMap::new())),
+            hover_kind: Arc::new(RwLock::new(None)),
             pending_diagnostic_tasks: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -646,6 +651,8 @@ impl Backend {
                     parser = Box::new(NotEnglish(parser));
                 }
 
+                doc_state.clear_published();
+
                 // Don't lint on documents larger than the configured maximum length.
                 if text.len() <= max_file_length {
                     doc_state.document = Document::new(text, &parser, &doc_state.dict);
@@ -775,6 +782,15 @@ impl Backend {
 
 impl LanguageServer for Backend {
     async fn initialize(&self, params: InitializeParams) -> JsonResult<InitializeResult> {
+        *self.hover_kind.write().await = params
+            .capabilities
+            .text_document
+            .as_ref()
+            .and_then(|text_document| text_document.hover.as_ref())
+            .and_then(|hover| hover.content_format.as_ref())
+            .and_then(|formats| formats.first())
+            .cloned();
+
         if let Some(root) = params
             .workspace_folders
             .as_ref()
@@ -804,6 +820,7 @@ impl LanguageServer for Backend {
             }),
             capabilities: ServerCapabilities {
                 code_action_provider: Some(CodeActionProviderCapability::Simple(true)),
+                hover_provider: Some(HoverProviderCapability::Simple(true)),
                 execute_command_provider: Some(ExecuteCommandOptions {
                     commands: vec![
                         "HarperRecordLint".to_owned(),
@@ -1129,6 +1146,19 @@ impl LanguageServer for Backend {
                 .err();
             self.publish_diagnostics_immediately(&uri).await;
         }
+    }
+
+    async fn hover(&self, params: HoverParams) -> JsonResult<Option<Hover>> {
+        let uri = &params.text_document_position_params.text_document.uri;
+        let position = params.text_document_position_params.position;
+
+        let kind = self.hover_kind.read().await.clone();
+        let doc_states = self.doc_state.lock().await;
+        let Some(doc_state) = doc_states.get(uri) else {
+            return Ok(None);
+        };
+
+        Ok(doc_state.generate_hover(position, kind))
     }
 
     async fn code_action(
