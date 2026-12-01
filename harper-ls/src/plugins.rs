@@ -352,6 +352,14 @@ mod imp {
             self
         }
 
+        /// What each of the plugin's rules is about, by rule name.
+        pub fn rule_descriptions(&self) -> BTreeMap<String, String> {
+            self.plugin.lint_descriptions().unwrap_or_else(|e| {
+                error!("Plugin failed to describe its rules: {e}");
+                BTreeMap::new()
+            })
+        }
+
         /// Lints grouped by the rule that produced them, like `LintGroup::organized_lints`.
         pub fn organized_lints(&self, text: &str) -> BTreeMap<String, Vec<Lint>> {
             let mut out = BTreeMap::<String, Vec<Lint>>::new();
@@ -465,6 +473,10 @@ mod stub {
             self
         }
 
+        pub fn rule_descriptions(&self) -> BTreeMap<String, String> {
+            BTreeMap::new()
+        }
+
         pub fn organized_lints(&self, _text: &str) -> BTreeMap<String, Vec<Lint>> {
             BTreeMap::new()
         }
@@ -488,10 +500,11 @@ mod tests {
     use harper_core::linting::FlatConfig;
     use harper_core::spell::MutableDictionary;
     use harper_core::{Document, parsers::PlainEnglish};
+    use tower_lsp_server::lsp_types::{HoverContents, MarkupKind, Position};
 
     use super::*;
     use crate::config::{CodeActionConfig, DiagnosticSeverity};
-    use crate::document_state::DocumentState;
+    use crate::document_state::{DocumentState, Mixed};
 
     /// Builds the `echo` example plugin and installs it as `harper-xx.wasm` in a fresh directory.
     /// Returns `None` (so the test is skipped) if the wasm target is unavailable, except in CI.
@@ -663,6 +676,73 @@ mod tests {
         // Source code stays English.
         assert_eq!(pick("xx", "rust", "teh cat", None), "en");
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The rules of a plugin language are unknown to Harper's own linter, so hover has to ask the
+    /// plugin what they are about.
+    #[test]
+    fn hover_describes_a_plugin_rule() {
+        let Some(dir) = install_echo() else { return };
+        let mut state = state_with_plugin(&dir, "a teh cat", vec![]).unwrap();
+        state.generate_diagnostics(DiagnosticSeverity::Hint);
+
+        let hover = |state: &DocumentState, column| {
+            state
+                .generate_hover(Position::new(0, column), Some(MarkupKind::Markdown))
+                .map(|hover| match hover.contents {
+                    HoverContents::Markup(contents) => contents.value,
+                    other => panic!("hover should be markup, not {other:?}"),
+                })
+        };
+        let descriptions = state.plugin.as_ref().unwrap().rule_descriptions();
+        assert!(!descriptions["Teh"].is_empty());
+        assert_eq!(
+            hover(&state, 3),
+            Some(format!("**Teh**: {}", descriptions["Teh"]))
+        );
+        assert_eq!(hover(&state, 0), None);
+
+        // An edit makes the published ranges stale.
+        state.clear_published();
+        assert_eq!(hover(&state, 3), None);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A document in several languages has its plugins in `mixed`; the hint on text no language
+    /// explains is no rule and has nothing to describe.
+    #[test]
+    fn hover_describes_a_plugin_rule_in_a_mixed_document() {
+        let Some(dir) = install_echo() else { return };
+        let mut state = state_with_plugin(&dir, "a teh cat\n\nqui est la", vec![]).unwrap();
+        let plugin = state.plugin.take().unwrap();
+        let descriptions = plugin.rule_descriptions();
+        state.mixed = Some(Mixed {
+            runs: vec![Run {
+                start: 0,
+                end: 21,
+                language: "xx".to_owned(),
+                unexplained: false,
+            }],
+            plugins: vec![("xx".to_owned(), plugin)],
+        });
+        state.unexplained = vec![(11, 21)];
+        assert_eq!(
+            state.generate_diagnostics(DiagnosticSeverity::Error).len(),
+            2
+        );
+
+        let hover = |line, column| {
+            state
+                .generate_hover(Position::new(line, column), Some(MarkupKind::PlainText))
+                .map(|hover| match hover.contents {
+                    HoverContents::Markup(contents) => contents.value,
+                    other => panic!("hover should be markup, not {other:?}"),
+                })
+        };
+        assert_eq!(hover(0, 3), Some(format!("Teh: {}", descriptions["Teh"])));
+        assert_eq!(hover(2, 1), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 
