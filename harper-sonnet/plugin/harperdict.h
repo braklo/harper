@@ -11,8 +11,8 @@ public:
     HarperDict(const QString &language, HarperSpeller *speller);
     ~HarperDict() override;
 
-    bool isCorrect(const QString &word) const override;
-    QStringList suggest(const QString &word) const override;
+    bool isCorrect(QStringView word) const override;
+    QStringList suggest(QStringView word) const override;
     bool storeReplacement(const QString &bad, const QString &good) override;
     bool addToPersonal(const QString &word) override;
     bool addToSession(const QString &word) override;

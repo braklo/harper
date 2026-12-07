@@ -15,7 +15,9 @@ publish = false
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
-harper-core = { path = "../harper-core", default-features = false, features = ["concurrent", "language-module", "de", "sk"] }
+harper-core = { path = "../harper-core", default-features = false, features = ["concurrent"] }
+harper-plugin-api = { path = "../harper-plugin-api" }
+harper-plugin-host = { path = "../harper-plugin-host" }
 
 [profile.release]
 opt-level = 3

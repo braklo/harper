@@ -8,6 +8,7 @@ extern "C" {
 #endif
 typedef struct HarperSpeller HarperSpeller;
 HarperSpeller *harper_sonnet_new(const char *language);
+int harper_sonnet_has_language(const char *language);
 void harper_sonnet_free(HarperSpeller *speller);
 int harper_sonnet_is_ready(const HarperSpeller *speller);
 int harper_sonnet_is_correct(const HarperSpeller *speller, const uint8_t *word, size_t len);

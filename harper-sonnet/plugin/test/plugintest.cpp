@@ -37,6 +37,7 @@ int main(int argc, char **argv)
     }
     expect(client->name() == QLatin1String("Harper"), "name is Harper");
     expect(client->languages().contains(QStringLiteral("sk_SK")), "offers sk_SK");
+    std::printf("languages: %s\n", qPrintable(client->languages().join(QStringLiteral(", "))));
 
     Sonnet::SpellerPlugin *sk = client->createSpeller(QStringLiteral("sk_SK"));
     expect(sk != nullptr, "creates sk_SK speller");

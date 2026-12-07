@@ -3,23 +3,24 @@
 //! This crate is the Rust half of the Sonnet plugin in `plugin/`. It exposes a
 //! small C ABI that the C++ `Sonnet::SpellerPlugin` calls word by word.
 //!
-//! The answers come from the same spell-check linter Harper runs everywhere
-//! else (`SpellCheck`, `GermanSpellCheck`, `SlovakSpellCheck`, ...), so a word
-//! is judged in KWrite exactly as in the browser extensions or `harper-ls`.
+//! English is checked by Harper's core (`SpellCheck`). Every other language
+//! comes from a language plugin (`harper-<id>.wasm`) in the same directory
+//! `harper-ls` reads, `$XDG_CONFIG_HOME/harper/plugins` (override with
+//! `HARPER_SONNET_PLUGIN_DIR`), run by `harper-plugin-host`. So a word is
+//! judged in KWrite exactly as in `harper-ls` and the browser extensions.
 //!
 //! Design constraints, all because the plugin lives inside every KDE
 //! application that checks spelling:
 //!
 //! - Each language loads at most once per process, on the first checked
-//!   word. That word waits for the load (a few seconds for Slovak); a
-//!   background load left opened files without underlines (see
-//!   `Shared::ensure_loaded`).
+//!   word. That word waits for the load; a background load left opened files
+//!   without underlines (see `Shared::ensure_loaded`).
 //! - A panic must never cross into C++: every entry point catches it and
 //!   answers "correct" / "no suggestions". The crate is built with
 //!   `panic = "unwind"` for that reason (see `Cargo.toml`).
 //! - Personal words go to the same file `harper-ls` uses
-//!   (`~/.config/harper-ls/dictionary<suffix>.txt`), so Kate and the KDE
-//!   applications share them.
+//!   (`~/.config/harper-ls/dictionary.txt`, `dictionary-<id>.txt` for a
+//!   plugin language), so Kate and the KDE applications share them.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, c_char, c_int};
@@ -27,22 +28,89 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 
-use harper_core::language::{
-    Language, dictionary, new_curated_for_language, parse_language, parser_for_prose,
-};
-use harper_core::linting::{LintKind, Linter, Suggestion};
-use harper_core::parsers::{MarkdownOptions, Parser};
-use harper_core::spell::{MergedDictionary, MutableDictionary};
-use harper_core::{DictWordMetadata, Document, LintGroup};
+use harper_core::linting::{LintGroup, LintKind, Linter, Suggestion};
+use harper_core::parsers::PlainEnglish;
+use harper_core::spell::{FstDictionary, MergedDictionary, MutableDictionary};
+use harper_core::{Dialect, DictWordMetadata, Document};
+use harper_plugin_api::{LintRequest, PluginConfig, PluginSuggestion};
+use harper_plugin_host::{LoadedPlugin, PluginHost};
 
 /// Upper bound for the per-language verdict cache before it is cleared.
 const CACHE_LIMIT: usize = 50_000;
 
+/// What a Sonnet language code (`sk_SK`, `en_GB`, `de_CH`) is checked with.
+#[derive(Clone, Debug, PartialEq)]
+enum Target {
+    English(Dialect),
+    /// Plugin id (`sk`, `de`) and the code as a BCP 47 tag, to pick a dialect.
+    Plugin {
+        id: String,
+        tag: String,
+    },
+}
+
+impl Target {
+    fn parse(code: &str) -> Option<Self> {
+        let tag = code.split(['.', '@']).next()?.replace('_', "-");
+        let mut parts = tag.split('-');
+        let primary = parts.next()?.to_ascii_lowercase();
+        let region = parts.next().map(str::to_ascii_uppercase);
+        if primary.is_empty() || !primary.chars().all(|c| c.is_ascii_alphabetic()) {
+            return None;
+        }
+        if primary == "en" {
+            let dialect = match region.as_deref() {
+                Some("GB") => Dialect::British,
+                Some("CA") => Dialect::Canadian,
+                Some("AU") => Dialect::Australian,
+                Some("IN") => Dialect::Indian,
+                _ => Dialect::American,
+            };
+            return Some(Target::English(dialect));
+        }
+        Some(Target::Plugin { id: primary, tag })
+    }
+
+    /// The language id `harper-ls` uses for the user dictionary name.
+    fn language_id(&self) -> &str {
+        match self {
+            Target::English(_) => "en",
+            Target::Plugin { id, .. } => id,
+        }
+    }
+}
+
+fn plugin_dir() -> Option<PathBuf> {
+    std::env::var_os("HARPER_SONNET_PLUGIN_DIR")
+        .map(PathBuf::from)
+        .or_else(harper_plugin_host::default_plugin_dir)
+}
+
+fn plugin_path(id: &str) -> Option<PathBuf> {
+    Some(plugin_dir()?.join(format!("harper-{id}.wasm")))
+}
+
+/// One WebAssembly engine per process, started with the first plugin language.
+static HOST: LazyLock<Option<PluginHost>> = LazyLock::new(|| match PluginHost::new() {
+    Ok(host) => Some(host),
+    Err(e) => {
+        eprintln!("harper-sonnet: could not start the plugin runtime: {e}");
+        None
+    }
+});
+
 /// Everything needed to check words of one language, built once per process.
-struct Engine {
-    parser: Box<dyn Parser>,
-    dictionary: Arc<MergedDictionary>,
-    linter: LintGroup,
+enum Engine {
+    English {
+        dictionary: Arc<MergedDictionary>,
+        linter: LintGroup,
+    },
+    Plugin {
+        plugin: LoadedPlugin,
+        dialect: Option<String>,
+        config: Option<PluginConfig>,
+        user_words: Vec<String>,
+    },
 }
 
 /// `None` = the word is correct, `Some(suggestions)` = it is misspelled.
@@ -50,7 +118,7 @@ type Verdict = Option<Vec<String>>;
 
 /// State shared by every speller of one language in this process.
 struct Shared {
-    language: Language,
+    target: Target,
     key: String,
     /// Completed once the dictionary has been loaded (first checked word).
     loaded: std::sync::Once,
@@ -70,7 +138,9 @@ static SHARED: LazyLock<Mutex<HashMap<String, Arc<Shared>>>> =
 
 /// The `harper-ls` user dictionary for a language, honouring
 /// `HARPER_SONNET_USER_DICT` (base path, used by tests) and `XDG_CONFIG_HOME`.
-fn user_dict_path(language: Language) -> Option<PathBuf> {
+/// Same naming as `harper-ls` `Backend::language_path`: English keeps the base
+/// name, any other language gets `-<id>` before the extension.
+fn user_dict_path(language_id: &str) -> Option<PathBuf> {
     let base = if let Some(p) = std::env::var_os("HARPER_SONNET_USER_DICT") {
         PathBuf::from(p)
     } else {
@@ -80,16 +150,16 @@ fn user_dict_path(language: Language) -> Option<PathBuf> {
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
         config.join("harper-ls").join("dictionary.txt")
     };
-
-    // Same naming as `harper-ls` `Backend::dialect_path`.
-    let suffix = language.family().dict_suffix();
-    if suffix.is_empty() {
+    if language_id == "en" {
         return Some(base);
     }
-    let stem = base.file_stem()?.to_string_lossy().into_owned();
     let name = match base.extension() {
-        Some(ext) => format!("{stem}{suffix}.{}", ext.to_string_lossy()),
-        None => format!("{stem}{suffix}"),
+        Some(ext) => format!(
+            "{}-{language_id}.{}",
+            base.file_stem()?.to_string_lossy(),
+            ext.to_string_lossy()
+        ),
+        None => format!("{}-{language_id}", base.file_name()?.to_string_lossy()),
     };
     Some(base.with_file_name(name))
 }
@@ -106,90 +176,165 @@ fn read_word_list(path: &PathBuf) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn build_engine(language: Language) -> Option<Engine> {
+fn build_english(dialect: Dialect, user_words: &[String]) -> Option<Engine> {
     let mut merged = MergedDictionary::new();
-    merged.add_dictionary(dictionary(language));
-
-    if let Some(path) = user_dict_path(language) {
-        let words = read_word_list(&path);
-        if !words.is_empty() {
-            let mut user = MutableDictionary::new();
-            let metadata = DictWordMetadata {
-                dialects: language.dictionary_dialect_flags(),
-                ..Default::default()
-            };
-            user.extend_words(
-                words
-                    .iter()
-                    .map(|w| (w.chars().collect::<Vec<char>>(), metadata.clone())),
-            );
-            merged.add_dictionary(Arc::new(user));
-        }
+    merged.add_dictionary(FstDictionary::curated());
+    if !user_words.is_empty() {
+        let mut user = MutableDictionary::new();
+        user.extend_words(user_words.iter().map(|w| {
+            (
+                w.chars().collect::<Vec<char>>(),
+                DictWordMetadata::default(),
+            )
+        }));
+        merged.add_dictionary(Arc::new(user));
     }
-
     let dictionary = Arc::new(merged);
-    let parser = parser_for_prose("plaintext", language, MarkdownOptions::default())?;
-
-    let mut linter = new_curated_for_language(dictionary.clone(), language);
+    let mut linter = LintGroup::new_curated(dictionary.clone(), dialect);
     linter.set_all_rules_to(Some(false));
-    let spell_rules: Vec<String> = linter
-        .iter_keys()
-        .filter(|k| k.ends_with("SpellCheck"))
-        .map(str::to_string)
-        .collect();
-    if spell_rules.is_empty() {
-        eprintln!("harper-sonnet: no spell-check rule for {language:?}");
+    if !linter.contains_key("SpellCheck") {
+        eprintln!("harper-sonnet: the core has no SpellCheck rule");
         return None;
     }
-    for rule in spell_rules {
-        linter.config.set_rule_enabled(rule, true);
-    }
+    linter.config.set_rule_enabled("SpellCheck", true);
+    Some(Engine::English { dictionary, linter })
+}
 
-    Some(Engine {
-        parser,
-        dictionary,
-        linter,
+fn build_plugin(id: &str, tag: &str, user_words: Vec<String>) -> Option<Engine> {
+    let host = HOST.as_ref()?;
+    let path = plugin_path(id)?;
+    let loaded = match harper_plugin_host::default_cache_dir() {
+        Some(cache) => host.load_file_cached(&path, cache),
+        None => host.load_file(&path),
+    };
+    let plugin = match loaded {
+        Ok(p) if p.info().id == id => p,
+        Ok(p) => {
+            eprintln!(
+                "harper-sonnet: {} is a plugin for `{}`, not `{id}`",
+                path.display(),
+                p.info().id
+            );
+            return None;
+        }
+        Err(e) => {
+            eprintln!("harper-sonnet: could not load {}: {e}", path.display());
+            return None;
+        }
+    };
+    let dialect = plugin.info().dialect_named(tag).map(|d| d.id.clone());
+    // Sonnet asks about spelling only: switch off the plugin's other rules so
+    // that a word does not run through the grammar checks too. A plugin that
+    // cannot list its rules is asked with its defaults (lints are filtered by
+    // kind anyway).
+    let config = plugin.default_config().ok().map(|mut config| {
+        for (rule, enabled) in config.iter_mut() {
+            if !rule.contains("Spell") {
+                *enabled = Some(false);
+            }
+        }
+        config
+    });
+    Some(Engine::Plugin {
+        plugin,
+        dialect,
+        config,
+        user_words,
     })
 }
 
-impl Engine {
-    fn check(&mut self, word: &str) -> Verdict {
-        let document = Document::new(word, &self.parser, self.dictionary.as_ref());
-        let lints: Vec<_> = self
-            .linter
-            .lint(&document)
-            .into_iter()
-            .filter(|l| l.lint_kind == LintKind::Spelling)
-            .collect();
-        if lints.is_empty() {
-            return None;
-        }
+fn build_engine(target: &Target) -> Option<Engine> {
+    let user_words = user_dict_path(target.language_id())
+        .map(|p| read_word_list(&p))
+        .unwrap_or_default();
+    match target {
+        Target::English(dialect) => build_english(*dialect, &user_words),
+        Target::Plugin { id, tag } => build_plugin(id, tag, user_words),
+    }
+}
 
+/// Sonnet replaces the whole word, so rebuild it with the lint's character
+/// span replaced (the span may be part of the word).
+fn replace_span(word: &str, start: usize, end: usize, with: &str) -> String {
+    let source: Vec<char> = word.chars().collect();
+    let start = start.min(source.len());
+    let end = end.clamp(start, source.len());
+    let mut fixed: String = source[..start].iter().collect();
+    fixed.push_str(with);
+    fixed.extend(source[end..].iter());
+    fixed
+}
+
+impl Engine {
+    /// `None` when the plugin failed (the word then counts as correct and is
+    /// not cached, so the next call tries again).
+    fn check(&mut self, word: &str) -> Option<Verdict> {
+        let mut misspelled = false;
         let mut suggestions: Vec<String> = Vec::new();
-        for lint in &lints {
-            for suggestion in &lint.suggestions {
-                if let Suggestion::ReplaceWith(chars) = suggestion {
-                    // Sonnet replaces the whole word, so rebuild it with the
-                    // lint's span replaced (the span may be part of the word).
-                    let source: Vec<char> = word.chars().collect();
-                    let start = lint.span.start.min(source.len());
-                    let end = lint.span.end.min(source.len());
-                    let mut fixed: String = source[..start].iter().collect();
-                    fixed.extend(chars.iter());
-                    fixed.extend(source[end..].iter());
-                    if !suggestions.contains(&fixed) {
-                        suggestions.push(fixed);
+        let mut push = |s: String| {
+            if !suggestions.contains(&s) {
+                suggestions.push(s);
+            }
+        };
+        match self {
+            Engine::English { dictionary, linter } => {
+                let document = Document::new(word, &PlainEnglish, dictionary.as_ref());
+                for lint in linter.lint(&document) {
+                    if lint.lint_kind != LintKind::Spelling {
+                        continue;
+                    }
+                    misspelled = true;
+                    for suggestion in &lint.suggestions {
+                        if let Suggestion::ReplaceWith(chars) = suggestion {
+                            let with: String = chars.iter().collect();
+                            push(replace_span(word, lint.span.start, lint.span.end, &with));
+                        }
+                    }
+                }
+            }
+            Engine::Plugin {
+                plugin,
+                dialect,
+                config,
+                user_words,
+            } => {
+                let mut req = LintRequest::plain(word);
+                req.dialect = dialect.clone();
+                req.config = config.clone();
+                req.user_words = Some(user_words.clone());
+                let lints = match plugin.lint(&req) {
+                    Ok(lints) => lints,
+                    Err(e) => {
+                        eprintln!("harper-sonnet: plugin failed on a word: {e}");
+                        return None;
+                    }
+                };
+                for lint in lints {
+                    if lint.kind != "Spelling" {
+                        continue;
+                    }
+                    misspelled = true;
+                    for suggestion in &lint.suggestions {
+                        if let PluginSuggestion::ReplaceWith(with) = suggestion {
+                            push(replace_span(word, lint.span.0, lint.span.1, with));
+                        }
                     }
                 }
             }
         }
-        Some(suggestions)
+        Some(misspelled.then_some(suggestions))
     }
 }
 
 impl Shared {
     fn get_or_start(code: &str) -> Option<Arc<Shared>> {
-        let language = parse_language(code)?;
+        let target = Target::parse(code)?;
+        if let Target::Plugin { id, .. } = &target
+            && !plugin_path(id).is_some_and(|p| p.is_file())
+        {
+            // No plugin for this language: Sonnet keeps it with Hunspell.
+            return None;
+        }
         let key = code.to_ascii_lowercase().replace('-', "_");
 
         let mut all = SHARED.lock().ok()?;
@@ -198,7 +343,7 @@ impl Shared {
         }
 
         let shared = Arc::new(Shared {
-            language,
+            target,
             key: key.clone(),
             loaded: std::sync::Once::new(),
             engine: Mutex::new(None),
@@ -209,22 +354,23 @@ impl Shared {
         Some(shared)
     }
 
-    /// Load the dictionary on the first checked word, once, in the calling
-    /// thread. The first word in a language blocks for the few seconds the
-    /// load takes (BK 5. 11.): a background load let KTextEditor check an
-    /// opened file while every word still counted as correct, and it never
-    /// rechecked it, so nothing got underlined. Loading is still deferred to
-    /// the first word, not to speller creation: Sonnet creates spellers for
-    /// languages it never ends up using.
+    /// Load the language on the first checked word, once, in the calling
+    /// thread. The first word in a language blocks for the load (BK 5. 11.):
+    /// a background load let KTextEditor check an opened file while every word
+    /// still counted as correct, and it never rechecked it, so nothing got
+    /// underlined. Loading is still deferred to the first word, not to speller
+    /// creation: Sonnet creates spellers for languages it never ends up using.
     fn ensure_loaded(&self) {
         self.loaded.call_once(|| {
-            let language = self.language;
-            let built = catch_unwind(|| build_engine(language)).unwrap_or_else(|_| {
-                eprintln!("harper-sonnet: loading {language:?} panicked");
+            let built = catch_unwind(|| build_engine(&self.target)).unwrap_or_else(|_| {
+                eprintln!("harper-sonnet: loading {} panicked", self.key);
                 None
             });
             if built.is_none() {
-                eprintln!("harper-sonnet: {} not available, every word counts as correct", self.key);
+                eprintln!(
+                    "harper-sonnet: {} not available, every word counts as correct",
+                    self.key
+                );
             }
             if let (Some(engine), Ok(mut slot)) = (built, self.engine.lock()) {
                 *slot = Some(engine);
@@ -236,7 +382,7 @@ impl Shared {
         self.engine.lock().map(|e| e.is_some()).unwrap_or(false)
     }
 
-    /// `None` when the dictionary failed to load.
+    /// `None` when the language failed to load or the plugin failed.
     fn verdict(&self, word: &str) -> Option<Verdict> {
         self.ensure_loaded();
         if self
@@ -253,7 +399,7 @@ impl Shared {
 
         let verdict = {
             let mut engine = self.engine.lock().ok()?;
-            engine.as_mut()?.check(word)
+            engine.as_mut()?.check(word)?
         };
 
         if let Ok(mut cache) = self.cache.lock() {
@@ -277,7 +423,7 @@ impl Shared {
     /// Append the word to the shared `harper-ls` user dictionary, keeping its
     /// format (one word per line, sorted, as `save_dict` writes it).
     fn persist_word(&self, word: &str) -> bool {
-        let Some(path) = user_dict_path(self.language) else {
+        let Some(path) = user_dict_path(self.target.language_id()) else {
             return false;
         };
         let mut words = read_word_list(&path);
@@ -317,8 +463,8 @@ unsafe fn word_from<'a>(ptr: *const u8, len: usize) -> Option<&'a str> {
 }
 
 /// Create a speller for a Sonnet language code such as `sk_SK`, `en_US` or
-/// `de_DE`. Starts loading the dictionary in the background. Returns null for
-/// an unsupported language.
+/// `de_DE`. The language loads on its first checked word. Returns null for a
+/// language that is neither English nor has a plugin installed.
 ///
 /// # Safety
 /// `language` must be a valid NUL-terminated string.
@@ -327,10 +473,34 @@ pub unsafe extern "C" fn harper_sonnet_new(language: *const c_char) -> *mut Harp
     if language.is_null() {
         return std::ptr::null_mut();
     }
-    let code = unsafe { CStr::from_ptr(language) }.to_string_lossy().into_owned();
+    let code = unsafe { CStr::from_ptr(language) }
+        .to_string_lossy()
+        .into_owned();
     guarded(std::ptr::null_mut(), || match Shared::get_or_start(&code) {
         Some(shared) => Box::into_raw(Box::new(HarperSpeller { shared })),
         None => std::ptr::null_mut(),
+    })
+}
+
+/// 1 when a speller for this Sonnet language code can be created: English,
+/// or a language whose plugin is installed. Loads nothing.
+///
+/// # Safety
+/// `language` must be a valid NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn harper_sonnet_has_language(language: *const c_char) -> c_int {
+    if language.is_null() {
+        return 0;
+    }
+    let code = unsafe { CStr::from_ptr(language) }
+        .to_string_lossy()
+        .into_owned();
+    guarded(0, || {
+        c_int::from(match Target::parse(&code) {
+            Some(Target::English(_)) => true,
+            Some(Target::Plugin { id, .. }) => plugin_path(&id).is_some_and(|p| p.is_file()),
+            None => false,
+        })
     })
 }
 
@@ -366,7 +536,8 @@ pub unsafe extern "C" fn harper_sonnet_is_correct(
     word: *const u8,
     len: usize,
 ) -> c_int {
-    let (Some(speller), Some(word)) = (unsafe { speller.as_ref() }, unsafe { word_from(word, len) })
+    let (Some(speller), Some(word)) =
+        (unsafe { speller.as_ref() }, unsafe { word_from(word, len) })
     else {
         return 1;
     };
@@ -394,7 +565,8 @@ pub unsafe extern "C" fn harper_sonnet_suggest(
         return std::ptr::null_mut();
     }
     unsafe { *out_len = 0 };
-    let (Some(speller), Some(word)) = (unsafe { speller.as_ref() }, unsafe { word_from(word, len) })
+    let (Some(speller), Some(word)) =
+        (unsafe { speller.as_ref() }, unsafe { word_from(word, len) })
     else {
         return std::ptr::null_mut();
     };
@@ -436,7 +608,8 @@ pub unsafe extern "C" fn harper_sonnet_add_personal(
     word: *const u8,
     len: usize,
 ) -> c_int {
-    let (Some(speller), Some(word)) = (unsafe { speller.as_ref() }, unsafe { word_from(word, len) })
+    let (Some(speller), Some(word)) =
+        (unsafe { speller.as_ref() }, unsafe { word_from(word, len) })
     else {
         return 0;
     };
@@ -456,7 +629,8 @@ pub unsafe extern "C" fn harper_sonnet_add_session(
     word: *const u8,
     len: usize,
 ) -> c_int {
-    let (Some(speller), Some(word)) = (unsafe { speller.as_ref() }, unsafe { word_from(word, len) })
+    let (Some(speller), Some(word)) =
+        (unsafe { speller.as_ref() }, unsafe { word_from(word, len) })
     else {
         return 0;
     };
@@ -469,53 +643,83 @@ pub unsafe extern "C" fn harper_sonnet_add_session(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
 
-    fn ready(code: &str) -> Arc<Shared> {
-        let shared = Shared::get_or_start(code).expect("supported language");
+    // The Slovak tests need `harper-sk.wasm` in `HARPER_SONNET_PLUGIN_DIR`
+    // (or the default plugin directory); without it they are skipped.
+    fn ready(code: &str) -> Option<Arc<Shared>> {
+        let shared = Shared::get_or_start(code)?;
         shared.verdict("x");
-        let deadline = Instant::now() + Duration::from_secs(120);
-        while !shared.is_ready() {
-            assert!(Instant::now() < deadline, "{code} did not load");
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        shared
+        assert!(shared.is_ready(), "{code} did not load");
+        Some(shared)
     }
 
     #[test]
-    fn unsupported_language_gives_none() {
+    fn codes_map_to_targets() {
+        assert_eq!(
+            Target::parse("en_GB"),
+            Some(Target::English(Dialect::British))
+        );
+        assert_eq!(
+            Target::parse("en"),
+            Some(Target::English(Dialect::American))
+        );
+        assert_eq!(
+            Target::parse("de_CH.UTF-8"),
+            Some(Target::Plugin {
+                id: "de".into(),
+                tag: "de-CH".into()
+            })
+        );
+        assert_eq!(Target::parse(""), None);
+        assert_eq!(Target::parse("../x"), None);
+    }
+
+    #[test]
+    fn user_dictionary_names_follow_harper_ls() {
+        let base = std::env::var_os("HARPER_SONNET_USER_DICT");
+        if base.is_some() {
+            return;
+        }
+        let en = user_dict_path("en").unwrap();
+        let sk = user_dict_path("sk").unwrap();
+        assert!(en.ends_with("harper-ls/dictionary.txt"), "{en:?}");
+        assert!(sk.ends_with("harper-ls/dictionary-sk.txt"), "{sk:?}");
+    }
+
+    #[test]
+    fn language_without_plugin_gives_none() {
         assert!(Shared::get_or_start("xx_XX").is_none());
     }
 
     #[test]
-    fn slovak_correct_and_misspelled() {
-        let sk = ready("sk_SK");
-        assert_eq!(sk.verdict("nezávisle"), Some(None));
-        let wrong = sk.verdict("nezavisle").expect("loaded");
-        let suggestions = wrong.expect("misspelled");
-        assert!(suggestions.iter().any(|s| s == "nezávisle"), "{suggestions:?}");
-    }
-
-    #[test]
-    fn slovak_capitalized_suggestion() {
-        let sk = ready("sk_SK");
-        let suggestions = sk.verdict("Nezavisle").unwrap().unwrap();
-        assert!(suggestions.iter().any(|s| s == "Nezávisle"), "{suggestions:?}");
-    }
-
-    #[test]
-    fn english_and_german() {
-        let en = ready("en_US");
+    fn english() {
+        let en = ready("en_US").expect("English is in the core");
         assert_eq!(en.verdict("house"), Some(None));
         assert!(en.verdict("hous").unwrap().is_some());
-        let de = ready("de_DE");
-        assert_eq!(de.verdict("Haus"), Some(None));
-        assert!(de.verdict("Hauss").unwrap().is_some());
+        let suggestions = en.verdict("recieve").unwrap().expect("misspelled");
+        assert!(
+            suggestions.iter().any(|s| s == "receive"),
+            "{suggestions:?}"
+        );
     }
 
     #[test]
-    fn session_word_is_accepted() {
-        let sk = ready("sk_SK");
+    fn slovak_correct_and_misspelled() {
+        let Some(sk) = ready("sk_SK") else {
+            eprintln!("no harper-sk.wasm, skipped");
+            return;
+        };
+        assert_eq!(sk.verdict("nezávisle"), Some(None));
+        let suggestions = sk.verdict("nezavisle").unwrap().expect("misspelled");
+        assert!(
+            suggestions.iter().any(|s| s == "nezávisle"),
+            "{suggestions:?}"
+        );
+        let suggestions = sk.verdict("Nezavisle").unwrap().expect("misspelled");
+        assert!(
+            suggestions.iter().any(|s| s == "Nezávisle"),
+            "{suggestions:?}"
+        );
         assert!(sk.verdict("Qwzxyk").unwrap().is_some());
         sk.add_word("Qwzxyk");
         assert_eq!(sk.verdict("Qwzxyk"), Some(None));

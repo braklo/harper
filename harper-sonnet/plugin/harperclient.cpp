@@ -12,8 +12,15 @@ QStringList HarperClient::languages() const
     // Only languages Sonnet has trigrams for. For any other code (en_GB,
     // de_AT, ...) Sonnet's language guessing asks the spellers themselves,
     // which would make every KDE application load that Harper dictionary.
-    // Those codes stay with Hunspell.
-    return {QStringLiteral("sk_SK"), QStringLiteral("en_US"), QStringLiteral("de_DE")};
+    // Those codes stay with Hunspell. A language other than English is
+    // offered only when its plugin (harper-<id>.wasm) is installed.
+    QStringList offered;
+    for (const char *code : {"sk_SK", "en_US", "de_DE"}) {
+        if (harper_sonnet_has_language(code)) {
+            offered << QString::fromLatin1(code);
+        }
+    }
+    return offered;
 }
 
 Sonnet::SpellerPlugin *HarperClient::createSpeller(const QString &language)

@@ -12,13 +12,13 @@ HarperDict::~HarperDict()
     harper_sonnet_free(m_speller);
 }
 
-bool HarperDict::isCorrect(const QString &word) const
+bool HarperDict::isCorrect(QStringView word) const
 {
     const QByteArray utf8 = word.toUtf8();
     return harper_sonnet_is_correct(m_speller, reinterpret_cast<const uint8_t *>(utf8.constData()), utf8.size()) != 0;
 }
 
-QStringList HarperDict::suggest(const QString &word) const
+QStringList HarperDict::suggest(QStringView word) const
 {
     const QByteArray utf8 = word.toUtf8();
     size_t len = 0;
