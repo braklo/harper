@@ -49,7 +49,8 @@ browser.compose.onBeforeSend.addListener((_tab, details) => {
 
 // Mirror the main toolbar button onto the compose window's button, so the badge and title the
 // extension sets (e.g. the active language) are visible while writing. They are copied on start
-// and whenever the stored dialect changes, after the extension has had time to update its button.
+// and whenever the stored dialect or language changes, after the extension has had time to update
+// its button (a language plugin can take several seconds to load).
 async function mirrorActionToCompose() {
 	if (!browser.composeAction || !browser.action) return;
 	try {
@@ -67,12 +68,12 @@ async function mirrorActionToCompose() {
 }
 
 function mirrorSoon() {
-	for (const delay of [300, 1500, 4000]) setTimeout(mirrorActionToCompose, delay);
+	for (const delay of [300, 1500, 4000, 10000]) setTimeout(mirrorActionToCompose, delay);
 }
 
 mirrorSoon();
 browser.storage.onChanged.addListener((changes, area) => {
-	if (area === 'local' && changes.dialect) mirrorSoon();
+	if (area === 'local' && (changes.dialect || changes.language)) mirrorSoon();
 });
 
 // Settings link in the popup (see popup.js): open the settings page as a tab in a main window,
