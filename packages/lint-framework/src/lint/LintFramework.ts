@@ -2,7 +2,7 @@ import type { LintOptions } from 'harper.js';
 import { closestBox, type IgnorableLintBox } from './Box';
 import { isGoogleDocsTarget } from './computeLintBoxes/googleDocsUtilities';
 import computeLintBoxes from './computeLintBoxes/index';
-import { hasSkippedContent, isHeading, isVisible, maskedTextParts } from './domUtils';
+import { isHeading, isVisible, maskedTextParts } from './domUtils';
 import { getCaretPosition, getCMRoot } from './editorUtils';
 import { getGoogleDocsLintWindows, MAX_LINT_TEXT_LENGTH } from './googleDocsLintWindows';
 import Highlights from './Highlights';
@@ -399,7 +399,7 @@ export default class LintFramework {
 		} else if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) {
 			text = target.value;
 		} else {
-			text = maskedLeafText(target as HTMLElement) ?? (target as HTMLElement).innerText;
+			text = leafText(target as HTMLElement);
 		}
 
 		const newLineIndices: number[] = [];
@@ -490,16 +490,13 @@ function truncateForLint(text: string): string {
 }
 
 /**
- * When a target contains descendants that must not be checked (`SKIPPED_CONTENT_SELECTOR`: quoted
- * text and signatures in e-mail editors, non-editable widgets), build its text with the skipped
- * text blanked out (see `maskedTextParts`).
- * Returns null when nothing inside the target is skipped, so the usual `innerText` is used.
+ * The text of a target built from its leaf nodes (see `maskedTextParts`), with the text of
+ * descendants that must not be checked (`SKIPPED_CONTENT_SELECTOR`: quoted text and signatures in
+ * e-mail editors, non-editable widgets) blanked out. `getRangeForTextSpan` maps lint spans back
+ * through the same parts. `innerText` would collapse whitespace that the DOM still holds, such as
+ * the indentation of a saved e-mail draft, and shift every highlight after it.
  */
-function maskedLeafText(target: HTMLElement): string | null {
-	if (!hasSkippedContent(target)) {
-		return null;
-	}
-
+function leafText(target: HTMLElement): string {
 	return maskedTextParts(target)
 		.map((part) => part.text)
 		.join('');

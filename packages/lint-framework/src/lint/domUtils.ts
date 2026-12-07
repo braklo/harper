@@ -240,7 +240,8 @@ export function maskedTextParts(target: Element): { node: Node | null; text: str
 			// stay blanked out here to avoid checking them twice.
 			const skipped = leaf.parentElement?.closest(`${SKIPPED_CONTENT_SELECTOR},style,script,title`);
 
-			if (skipped != null && target.contains(skipped)) {
+			// A target inside skipped content (a quoted block the user unlocked) is not masked from itself.
+			if (skipped != null && skipped !== target && target.contains(skipped)) {
 				text = content.length > 0 && lastChar !== '\n' ? '\n' : '';
 			} else if (lastChar === '\n') {
 				text = content.replace(/^\s+/, (run) => '\n'.repeat(run.length));
@@ -266,19 +267,22 @@ export function maskedTextParts(target: Element): { node: Node | null; text: str
  * @param span
  */
 export function getRangeForTextSpan(target: Element, span: Span): Range | null {
-	const children: { node: Node | null; length: number }[] = hasSkippedContent(target)
-		? maskedTextParts(target).map((part) => ({ node: part.node, length: part.text.length }))
-		: leafNodes(target).map((node) => ({
-				node,
-				length:
-					node.nodeName === 'BR'
-						? (node as Element).closest('.cm-line')
-							? 0
-							: 1
-						: isIgnoredLeaf(node)
-							? 0
-							: (node.textContent ?? '').length,
-			}));
+	// CodeMirror's text is built from its lines (see `LintFramework.getTargetText`), and its spans
+	// already exclude line breaks. Everything else is built from `maskedTextParts`.
+	const children: { node: Node | null; length: number }[] =
+		target.closest('.cm-editor') != null
+			? leafNodes(target).map((node) => ({
+					node,
+					length:
+						node.nodeName === 'BR'
+							? (node as Element).closest('.cm-line')
+								? 0
+								: 1
+							: isIgnoredLeaf(node)
+								? 0
+								: (node.textContent ?? '').length,
+				}))
+			: maskedTextParts(target).map((part) => ({ node: part.node, length: part.text.length }));
 
 	const range = document.createRange();
 	let traversed = 0;
