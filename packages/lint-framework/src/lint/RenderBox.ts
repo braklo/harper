@@ -23,10 +23,13 @@ export default class RenderBox {
 	/** The shadow DOM the `virtualRoot` is attached to. */
 	private shadowHost: HTMLElement;
 
-	constructor(parent: Node | ParentResolver) {
+	/** With `attach` false, the box enters the DOM only on the first `render`. */
+	constructor(parent: Node | ParentResolver, attach = true) {
 		this.parentResolver = typeof parent === 'function' ? parent : () => parent;
 		this.shadowHost = document.createElement('harper-render-box');
-		this.parentResolver().appendChild(this.shadowHost);
+		if (attach) {
+			this.parentResolver().appendChild(this.shadowHost);
+		}
 	}
 
 	/** Render to the box. */
@@ -93,6 +96,11 @@ export default class RenderBox {
 
 	private getShadowRoot(): ShadowRoot {
 		return this.shadowHost.shadowRoot ?? this.shadowHost.attachShadow({ mode: 'open' });
+	}
+
+	/** Take the box out of the DOM until the next `render`, which puts it back. */
+	public detach() {
+		this.shadowHost.remove();
 	}
 
 	/** Remove the box from the DOM. */

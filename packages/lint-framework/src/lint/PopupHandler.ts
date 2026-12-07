@@ -71,7 +71,10 @@ export default class PopupHandler {
 		this.currentLintBoxes = [];
 		this.currentHint = undefined;
 		this.currentHintFor = undefined;
-		this.renderBox = new RenderBox(() => nonEditableAncestor(document.body));
+		// Attached only while a popup is open: in an editable document (a designMode e-mail editor)
+		// everything in the DOM, outside <body> too, is saved with the message, and the editor saves
+		// drafts without notice.
+		this.renderBox = new RenderBox(() => nonEditableAncestor(document.body), false);
 		this.renderBox.getShadowHost().popover = 'manual';
 		this.renderBox.getShadowHost().style.pointerEvents = 'none';
 		this.renderBox.getShadowHost().style.border = 'none';
@@ -275,7 +278,6 @@ export default class PopupHandler {
 	}
 
 	private render() {
-		let tree = h('div', {}, []);
 		const host = this.renderBox.getShadowHost();
 
 		this.updateHint();
@@ -283,7 +285,7 @@ export default class PopupHandler {
 		if (this.popupLint != null && this.popupLint < this.currentLintBoxes.length) {
 			const box = this.currentLintBoxes[this.popupLint];
 
-			tree = SuggestionBox({
+			const tree = SuggestionBox({
 				box,
 				selectedIndex: this.selectedSuggestion,
 				autofocus: this.autofocusSuggestion,
@@ -296,11 +298,8 @@ export default class PopupHandler {
 				hint: this.currentHint ?? null,
 				close: this.close,
 			});
-		}
 
-		this.renderBox.render(tree);
-
-		if (this.popupLint != null && this.popupLint < this.currentLintBoxes.length) {
+			this.renderBox.render(tree);
 			this.syncOutsideListeners(true);
 			host.style.setProperty('visibility', 'visible', 'important');
 			if (host.isConnected && !host.matches(':popover-open')) {
@@ -309,8 +308,12 @@ export default class PopupHandler {
 		} else {
 			this.syncOutsideListeners(false);
 			host.style.setProperty('visibility', 'hidden', 'important');
-			if (host.isConnected && host.matches(':popover-open')) {
-				host.hidePopover();
+			if (host.isConnected) {
+				this.renderBox.render(h('div', {}, []));
+				if (host.matches(':popover-open')) {
+					host.hidePopover();
+				}
+				this.renderBox.detach();
 			}
 		}
 	}
