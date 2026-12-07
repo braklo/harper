@@ -377,6 +377,16 @@ async function handleLint(
 		}),
 	);
 	const unpackedBySource = Object.fromEntries(unpackedEntries) as UnpackedLintGroups;
+
+	// Every lint carries the checked text as its `source`. Sent with each one, a long text with
+	// many lints made a reply of thousands of copies (about 1 GB for 58,000 characters with
+	// 9,880 lints), so the text goes back once and `ProtocolClient.lint` puts it into the lints.
+	for (const lints of Object.values(unpackedBySource)) {
+		for (const lint of lints) {
+			lint.source = '';
+		}
+	}
+
 	return { kind: 'lints', lints: unpackedBySource };
 }
 
