@@ -273,9 +273,10 @@ document.addEventListener(
 			return;
 		}
 
-		const host = (anchor instanceof Element ? anchor : anchor.parentElement)?.closest(
-			'[contenteditable]',
-		);
+		// A designMode document (Thunderbird's compose window) is editable without the attribute.
+		const host =
+			(anchor instanceof Element ? anchor : anchor.parentElement)?.closest('[contenteditable]') ??
+			(document.designMode === 'on' ? document.body : null);
 		const block = host != null ? getClosestBlockAncestor(anchor, host) : null;
 		if (block != null) {
 			unlockSkippedBlock(block);
