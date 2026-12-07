@@ -2,7 +2,9 @@
 // `__HARPER_CONTENT_SCRIPT__` is replaced by pack.js with the path of Harper's content script.
 
 // Manifest content scripts never reach the compose window, so register ours as a compose script.
-const files = ['/thunderbird-compose.js', '__HARPER_CONTENT_SCRIPT__'];
+// The compose body is a designMode document, which the content script checks as it is: marking
+// it contenteditable would save the attribute with every draft.
+const files = ['__HARPER_CONTENT_SCRIPT__'];
 
 (async () => {
 	try {
@@ -22,8 +24,10 @@ const files = ['/thunderbird-compose.js', '__HARPER_CONTENT_SCRIPT__'];
 	}
 })();
 
-// Thunderbird serializes the whole compose document on send, so strip what Harper and
-// thunderbird-compose.js added to it. The body is only rewritten when there is something to remove.
+// Thunderbird serializes the whole compose document on send, so strip what Harper added to it,
+// and the contenteditable that older versions put on <body> (it comes back with their drafts).
+// The body is only rewritten when there is something to remove. Drafts are saved without any
+// such event, so Harper keeps its markup out of the document while no popup is open.
 browser.compose.onBeforeSend.addListener((_tab, details) => {
 	if (details.isPlainText || !details.body) return;
 
