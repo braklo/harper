@@ -168,7 +168,7 @@ function scan() {
 			fw.addTarget(element);
 		});
 
-	document.querySelectorAll('[contenteditable="true"],[contenteditable]').forEach((element) => {
+	editableRoots().forEach((element) => {
 		if (element.classList.contains('cm-content') && element.closest('.cm-editor') != null) {
 			return;
 		}
@@ -253,6 +253,20 @@ function scan() {
 			void fw.removeTarget(element as HTMLElement);
 		}
 	});
+}
+
+/**
+ * Elements marked editable, and the body of a document in designMode (such as Thunderbird's
+ * compose window), which is editable without any attribute. Marking that body would save the
+ * attribute with the e-mail.
+ */
+function editableRoots(): Element[] {
+	const roots = Array.from(document.querySelectorAll('[contenteditable="true"],[contenteditable]'));
+	const body = document.body;
+	if (document.designMode === 'on' && body != null && !roots.includes(body)) {
+		roots.unshift(body);
+	}
+	return roots;
 }
 
 scan();
