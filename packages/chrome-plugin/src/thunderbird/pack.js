@@ -80,7 +80,6 @@ fs.writeFileSync(
 		.readFileSync(path.join(here, 'background.js'), 'utf8')
 		.replaceAll('__HARPER_CONTENT_SCRIPT__', `/${contentScript}`),
 );
-fs.copyFileSync(path.join(here, 'compose.js'), path.join(stage, 'thunderbird-compose.js'));
 
 // Load popup.js before the popup's own module script (see popup.js).
 const popupPath = path.join(stage, manifest.action?.default_popup ?? 'popup.html');
