@@ -562,7 +562,11 @@ export default class PluginLinter implements Linter {
 	}
 
 	async importIgnoredLints(json: string): Promise<void> {
-		for (const h of JSON.parse(json) as string[]) this.ignored.add(BigInt(`0x${h}`));
+		const hashes: unknown = JSON.parse(json);
+		if (!Array.isArray(hashes) || hashes.some((h) => typeof h !== 'string')) {
+			throw new Error('Ignored lints of a plugin linter must be a JSON array of hex hashes.');
+		}
+		for (const h of hashes) this.ignored.add(BigInt(`0x${h}`));
 	}
 
 	async clearIgnoredLints(): Promise<void> {

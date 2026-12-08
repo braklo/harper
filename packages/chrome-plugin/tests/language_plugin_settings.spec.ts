@@ -64,6 +64,83 @@ test.describe('language plugin settings reach open pages', () => {
 		await expect(getHarperHighlights(page)).toHaveCount(0, { timeout: 15000 });
 	});
 
+	test('each language keeps its own ignored suggestions, and a list in the other format does not stop a switch', async ({
+		context,
+	}) => {
+		const options = await context.newPage();
+		await options.goto(`chrome-extension://${await getExtensionId(context)}/options.html`);
+		await options.setInputFiles('#language-plugin-file', PLUGIN);
+		const pluginId = await expect
+			.poll(() => storedLanguage(context), { timeout: 120_000 })
+			.not.toBe('en')
+			.then(() => storedLanguage(context));
+		await chooseLanguage(context, options, 'en');
+
+		const background = await getBackground(context);
+		const stored = (key: string) =>
+			background.evaluate(async (key) => (await chrome.storage.local.get(key))[key], key);
+
+		// What the English linter stores after a suggestion is dismissed.
+		const english = '{"context_hashes":[12345]}';
+		await background.evaluate(
+			(english) => chrome.storage.local.set({ ignoredLints: english }),
+			english,
+		);
+		await chooseLanguage(context, options, pluginId);
+		expect(await stored('ignoredLints')).toBe(english);
+
+		// Builds with one list for all languages stored a plugin's hashes under the plain key.
+		await chooseLanguage(context, options, 'en');
+		await background.evaluate(async (pluginId) => {
+			await chrome.storage.local.remove(`ignoredLints:${pluginId}`);
+			await chrome.storage.local.set({ ignoredLints: '["abc"]' });
+		}, pluginId);
+		await chooseLanguage(context, options, pluginId);
+		expect(await stored(`ignoredLints:${pluginId}`)).toBe('["abc"]');
+		await chooseLanguage(context, options, 'en');
+		await options.close();
+	});
+
+	test('the options clear ignored suggestions of the current language or of all languages', async ({
+		context,
+	}) => {
+		const options = await context.newPage();
+		await options.goto(`chrome-extension://${await getExtensionId(context)}/options.html`);
+		await options.setInputFiles('#language-plugin-file', PLUGIN);
+		const pluginId = await expect
+			.poll(() => storedLanguage(context), { timeout: 120_000 })
+			.not.toBe('en')
+			.then(() => storedLanguage(context));
+
+		const background = await getBackground(context);
+		const stored = () =>
+			background.evaluate(async (pluginId) => {
+				const all = await chrome.storage.local.get(['ignoredLints', `ignoredLints:${pluginId}`]);
+				return [all.ignoredLints, all[`ignoredLints:${pluginId}`]];
+			}, pluginId);
+		const english = '{"context_hashes":[12345]}';
+		const seed = () =>
+			background.evaluate(
+				({ english, pluginId }) =>
+					chrome.storage.local.set({
+						ignoredLints: english,
+						[`ignoredLints:${pluginId}`]: '["abc"]',
+					}),
+				{ english, pluginId },
+			);
+		options.on('dialog', (dialog) => dialog.accept());
+		await options.reload();
+
+		await seed();
+		await options.getByRole('button', { name: /^Clear for (?!all)/ }).click();
+		await expect.poll(stored).toEqual([english, '[]']);
+
+		await seed();
+		await options.getByRole('button', { name: 'Clear for all languages' }).click();
+		await expect.poll(stored).toEqual([undefined, '[]']);
+		await options.close();
+	});
+
 	test('a stored dialect this build does not know is dropped', async ({ context, page }) => {
 		const background = await getBackground(context);
 		// Builds that listed whole languages as dialects stored Slovak as 12.

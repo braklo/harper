@@ -128,6 +128,19 @@ describe('PluginLinter', () => {
 		expect(await other.lint(text, { language: 'plaintext' })).toHaveLength(0);
 	});
 
+	test('refuses the ignored lints of the English linter instead of failing on them', async () => {
+		const english = new LocalLinter({ binary });
+		const text = 'This is an test.';
+		const [lint] = await english.lint(text, { language: 'plaintext' });
+		await english.ignoreLint(text, lint);
+
+		const linter = new PluginLinter({ plugin: bytes });
+		await expect(linter.importIgnoredLints(await english.exportIgnoredLints())).rejects.toThrow(
+			'JSON array of hex hashes',
+		);
+		expect(await linter.exportIgnoredLints()).toBe('[]');
+	});
+
 	test('says how sure it is about a text', async () => {
 		const linter = new PluginLinter({ plugin: bytes });
 		expect(await linter.detect('this is teh text')).toBeGreaterThan(0.5);

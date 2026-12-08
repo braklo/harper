@@ -20,11 +20,17 @@ let loaded = $state(false);
 let clearingIgnoredSuggestions = $state(false);
 let ignoredSuggestionsStatus = $state('');
 
-/** Confirm a global reset and report completion or failure without changing other settings. */
-async function clearIgnoredSuggestions(): Promise<void> {
+/**
+ * Confirm a reset across all websites, for the current language or for every language, and report
+ * completion or failure without changing other settings.
+ */
+async function clearIgnoredSuggestions(allLanguages = false): Promise<void> {
+	const scope =
+		allLanguages || installedLanguages.length === 0 ? '' : ` in ${currentLanguageName()}`;
+	const which = allLanguages ? ' in all languages' : scope;
 	if (
 		!window.confirm(
-			'Clear ignored suggestions across all websites? Custom dictionary words and disabled rules will not change.',
+			`Clear ignored suggestions${which} across all websites? Custom dictionary words and disabled rules will not change.`,
 		)
 	) {
 		return;
@@ -32,7 +38,7 @@ async function clearIgnoredSuggestions(): Promise<void> {
 	clearingIgnoredSuggestions = true;
 	ignoredSuggestionsStatus = '';
 	try {
-		await ProtocolClient.clearIgnoredLints();
+		await ProtocolClient.clearIgnoredLints(allLanguages);
 		ignoredSuggestionsStatus =
 			'Ignored suggestions cleared. Reload open pages to show suggestions again.';
 	} catch {
@@ -95,6 +101,10 @@ chrome.storage.local.get({ [SHOW_LANGUAGE_BADGE_KEY]: true }).then((items) => {
 	showLanguageBadge = items[SHOW_LANGUAGE_BADGE_KEY] !== false;
 });
 let languageError = $state('');
+
+function currentLanguageName(): string {
+	return installedLanguages.find((plugin) => plugin.id === language)?.name ?? 'English';
+}
 
 let rulesRequest = 0;
 
@@ -1081,15 +1091,37 @@ async function removeWeirpack(id: string) {
                 <h3 class="text-base font-semibold">Ignored suggestions</h3>
                 <p id="ignored-suggestions-desc" class="text-xs text-gray-600 dark:text-[#d1d5db]!">
                   Clear ignored suggestions across all websites. Custom dictionary words and disabled rules will not change.
+                  {#if installedLanguages.length > 0}Each language keeps its own ignored suggestions.{/if}
                 </p>
-                <Button
-                  size="sm"
-                  disabled={clearingIgnoredSuggestions}
-                  aria-describedby="ignored-suggestions-desc"
-                  on:click={clearIgnoredSuggestions}
-                >
-                  {clearingIgnoredSuggestions ? 'Clearing…' : 'Clear ignored suggestions'}
-                </Button>
+                {#if installedLanguages.length > 0}
+                  <div class="flex flex-wrap gap-2">
+                    <Button
+                      size="sm"
+                      disabled={clearingIgnoredSuggestions}
+                      aria-describedby="ignored-suggestions-desc"
+                      on:click={() => clearIgnoredSuggestions(false)}
+                    >
+                      {clearingIgnoredSuggestions ? 'Clearing…' : `Clear for ${currentLanguageName()}`}
+                    </Button>
+                    <Button
+                      size="sm"
+                      disabled={clearingIgnoredSuggestions}
+                      aria-describedby="ignored-suggestions-desc"
+                      on:click={() => clearIgnoredSuggestions(true)}
+                    >
+                      {clearingIgnoredSuggestions ? 'Clearing…' : 'Clear for all languages'}
+                    </Button>
+                  </div>
+                {:else}
+                  <Button
+                    size="sm"
+                    disabled={clearingIgnoredSuggestions}
+                    aria-describedby="ignored-suggestions-desc"
+                    on:click={() => clearIgnoredSuggestions(false)}
+                  >
+                    {clearingIgnoredSuggestions ? 'Clearing…' : 'Clear ignored suggestions'}
+                  </Button>
+                {/if}
                 <p role="status" class="text-xs">{ignoredSuggestionsStatus}</p>
               </div>
 

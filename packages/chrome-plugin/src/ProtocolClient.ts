@@ -233,9 +233,12 @@ export default class ProtocolClient {
 		await chrome.runtime.sendMessage({ kind: 'setReviewed', reviewed });
 	}
 
-	/** Clear and persist ignored suggestions for all websites. Open pages may need a reload. */
-	public static async clearIgnoredLints(): Promise<void> {
-		const response = await chrome.runtime.sendMessage({ kind: 'clearIgnoredLints' });
+	/**
+	 * Clear and persist ignored suggestions for all websites, in the current language or in every
+	 * language. Open pages may need a reload.
+	 */
+	public static async clearIgnoredLints(allLanguages = false): Promise<void> {
+		const response = await chrome.runtime.sendMessage({ kind: 'clearIgnoredLints', allLanguages });
 		if (response?.kind !== 'clearIgnoredLints' || !response.success) {
 			throw new Error('Could not clear ignored suggestions. Please try again.');
 		}

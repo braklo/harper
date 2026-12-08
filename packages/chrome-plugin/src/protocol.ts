@@ -302,9 +302,13 @@ export type SetReviewedRequest = {
 	reviewed: boolean;
 };
 
-/** Clear ignored suggestions across all websites without changing other settings. */
+/**
+ * Clear ignored suggestions across all websites without changing other settings: those of the
+ * current language, or with `allLanguages` those of every language.
+ */
 export type ClearIgnoredLintsRequest = {
 	kind: 'clearIgnoredLints';
+	allLanguages?: boolean;
 };
 
 export type ClearIgnoredLintsResponse = {
