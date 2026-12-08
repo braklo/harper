@@ -1,4 +1,4 @@
-import { icon } from '@fortawesome/fontawesome-svg-core';
+import { config as faConfig, icon } from '@fortawesome/fontawesome-svg-core';
 import { faSliders } from '@fortawesome/free-solid-svg-icons';
 import { SuggestionKind } from 'harper.js';
 import { h, type VNode } from 'virtual-dom';
@@ -7,6 +7,10 @@ import type { Box, IgnorableLintBox } from './Box';
 import { type LintKind, lintKindColor } from './lintKindColor';
 import type { UnpackedLint, UnpackedSuggestion } from './unpackLint';
 
+// Font Awesome would otherwise add its stylesheet to the page's <head> with the first icon. The
+// popup lives in a shadow root and sizes the icon itself (`.harper-settings-icon`), and in an
+// editable document (a designMode e-mail editor) the <head> is saved with the message.
+faConfig.autoAddCss = false;
 const settingsIconSvg = icon(faSliders).html.join('');
 const PANEL_GAP = 6;
 const VIEWPORT_MARGIN = 8;
