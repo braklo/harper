@@ -3,7 +3,8 @@
 //! This crate is the Rust half of the Sonnet plugin in `plugin/`. It exposes a
 //! small C ABI that the C++ `Sonnet::SpellerPlugin` calls word by word.
 //!
-//! English is checked by Harper's core (`SpellCheck`). Every other language
+//! English is checked against Harper's curated dictionary the way the core's
+//! `SpellCheck` rule does it, without building the other rules. Every other language
 //! comes from a language plugin (`harper-<id>.wasm`) in the same directory
 //! `harper-ls` reads, `$XDG_CONFIG_HOME/harper/plugins` (override with
 //! `HARPER_SONNET_PLUGIN_DIR`), run by `harper-plugin-host`. So a word is
@@ -28,15 +29,21 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 
-use harper_core::linting::{LintGroup, LintKind, Linter, Suggestion};
 use harper_core::parsers::PlainEnglish;
-use harper_core::spell::{FstDictionary, MergedDictionary, MutableDictionary};
-use harper_core::{Dialect, DictWordMetadata, Document};
+use harper_core::spell::{
+    Dictionary, FstDictionary, MergedDictionary, MutableDictionary, spelling_candidates,
+};
+use harper_core::{CharString, CharStringExt, Dialect, DictWordMetadata, Document, TokenStringExt};
 use harper_plugin_api::{LintRequest, PluginConfig, PluginSuggestion};
 use harper_plugin_host::{LoadedPlugin, PluginHost};
 
 /// Upper bound for the per-language verdict cache before it is cleared.
 const CACHE_LIMIT: usize = 50_000;
+
+/// English suggestions per word. The core's `SpellCheck` rule stops at three,
+/// which suits an inline popup; Sonnet shows a list in the context menu and
+/// Hunspell fills it with about ten.
+const ENGLISH_SUGGESTIONS: usize = 10;
 
 /// What a Sonnet language code (`sk_SK`, `en_GB`, `de_CH`) is checked with.
 #[derive(Clone, Debug, PartialEq)]
@@ -103,7 +110,7 @@ static HOST: LazyLock<Option<PluginHost>> = LazyLock::new(|| match PluginHost::n
 enum Engine {
     English {
         dictionary: Arc<MergedDictionary>,
-        linter: LintGroup,
+        dialect: Dialect,
     },
     Plugin {
         plugin: LoadedPlugin,
@@ -189,15 +196,89 @@ fn build_english(dialect: Dialect, user_words: &[String]) -> Option<Engine> {
         }));
         merged.add_dictionary(Arc::new(user));
     }
-    let dictionary = Arc::new(merged);
-    let mut linter = LintGroup::new_curated(dictionary.clone(), dialect);
-    linter.set_all_rules_to(Some(false));
-    if !linter.contains_key("SpellCheck") {
-        eprintln!("harper-sonnet: the core has no SpellCheck rule");
-        return None;
+    // Only the dictionary: the curated lint group would add about 46 MB to
+    // every KDE application for rules that never run on single words.
+    Some(Engine::English {
+        dictionary: Arc::new(merged),
+        dialect,
+    })
+}
+
+/// Same test as the core's `is_informal_laughter` (private there): `haha` and
+/// the like are not misspellings.
+fn is_informal_laughter(chars: &[char]) -> bool {
+    chars.len() >= 2
+        && chars.iter().enumerate().all(|(i, c)| {
+            if i % 2 == 0 {
+                matches!(c, 'h' | 'H')
+            } else {
+                matches!(c, 'a' | 'A')
+            }
+        })
+}
+
+/// Score bonus (lower is better) for a candidate that is the typo with one
+/// letter added. Same size as Harper's bonus for its known dialect patterns.
+const OMITTED_LETTER_BONUS: i32 = 6;
+
+/// `candidate` is `typo` with one letter inserted, case ignored.
+fn is_one_letter_omitted(typo: &[char], candidate: &[char]) -> bool {
+    if candidate.len() != typo.len() + 1 {
+        return false;
     }
-    linter.config.set_rule_enabled("SpellCheck", true);
-    Some(Engine::English { dictionary, linter })
+    let same = |a: &char, b: &char| a.to_lowercase().eq(b.to_lowercase());
+    let prefix = typo
+        .iter()
+        .zip(candidate)
+        .take_while(|(a, b)| same(a, b))
+        .count();
+    typo[prefix..]
+        .iter()
+        .zip(&candidate[prefix + 1..])
+        .all(|(a, b)| same(a, b))
+}
+
+/// Suggestions for one misspelled English word, as the core's `SpellCheck`
+/// makes them (`spelling_candidates`, an initial capital kept, a two-letter
+/// acronym added), only more of them.
+fn english_suggestions(
+    chars: &[char],
+    dictionary: &MergedDictionary,
+    dialect: Dialect,
+) -> Vec<String> {
+    // Harper's order, with one change: a candidate that only adds a letter the
+    // user left out ("hous" -> "house") moves up. Harper's score favours words
+    // that end in "s" like the typo (plurals), so "hobs", "hods" and a dozen
+    // others came before "house".
+    let mut ranked = spelling_candidates(chars, dictionary, dialect, 3 * ENGLISH_SUGGESTIONS);
+    for (candidate, score) in &mut ranked {
+        if is_one_letter_omitted(chars, candidate) {
+            *score -= OMITTED_LETTER_BONUS;
+        }
+    }
+    ranked.sort_by_key(|(_, score)| *score);
+    let mut possibilities: Vec<CharString> = ranked
+        .into_iter()
+        .map(|(candidate, _)| candidate)
+        .take(ENGLISH_SUGGESTIONS)
+        .collect();
+    if chars.first().is_some_and(|c| c.is_uppercase()) {
+        for candidate in &mut possibilities {
+            if candidate.iter().skip(1).all(|c| !c.is_uppercase())
+                && let Some(first) = candidate.first_mut()
+                && let Some(upper) = first.to_uppercase().next()
+            {
+                *first = upper;
+            }
+        }
+    }
+    if chars.len() == 2
+        && let Some(canonical) = dictionary.get_correct_capitalization_of(chars)
+        && canonical.iter().all(|c| c.is_uppercase())
+    {
+        possibilities.push(canonical.iter().copied().collect());
+    }
+    possibilities.iter().map(|c| c.iter().collect()).collect()
 }
 
 fn build_plugin(id: &str, tag: &str, user_words: Vec<String>) -> Option<Engine> {
@@ -277,18 +358,31 @@ impl Engine {
             }
         };
         match self {
-            Engine::English { dictionary, linter } => {
-                let document = Document::new(word, &PlainEnglish, dictionary.as_ref());
-                for lint in linter.lint(&document) {
-                    if lint.lint_kind != LintKind::Spelling {
+            Engine::English {
+                dictionary,
+                dialect,
+            } => {
+                let dictionary = dictionary.as_ref();
+                let document = Document::new(word, &PlainEnglish, dictionary);
+                for index in document.iter_word_indices() {
+                    let token = &document.get_tokens()[index];
+                    let chars = document.get_span_content(&token.span);
+                    if is_informal_laughter(chars) {
+                        continue;
+                    }
+                    // The core's `SpellCheck` test for a correct word.
+                    if let Some(Some(metadata)) = token.kind.as_word()
+                        && metadata.dialects.is_dialect_enabled(*dialect)
+                        && (dictionary.contains_exact_word(chars)
+                            || dictionary.contains_exact_word(chars.normalized().as_ref())
+                            || dictionary
+                                .contains_exact_word(chars.normalized().to_lower().as_ref()))
+                    {
                         continue;
                     }
                     misspelled = true;
-                    for suggestion in &lint.suggestions {
-                        if let Suggestion::ReplaceWith(chars) = suggestion {
-                            let with: String = chars.iter().collect();
-                            push(replace_span(word, lint.span.start, lint.span.end, &with));
-                        }
+                    for with in english_suggestions(chars, dictionary, *dialect) {
+                        push(replace_span(word, token.span.start, token.span.end, &with));
                     }
                 }
             }
@@ -687,6 +781,17 @@ mod tests {
     }
 
     #[test]
+    fn omitted_letter() {
+        let c = |s: &str| s.chars().collect::<Vec<_>>();
+        assert!(is_one_letter_omitted(&c("hous"), &c("house")));
+        assert!(is_one_letter_omitted(&c("wich"), &c("which")));
+        assert!(is_one_letter_omitted(&c("Hous"), &c("house")));
+        assert!(!is_one_letter_omitted(&c("hous"), &c("hobs")));
+        assert!(!is_one_letter_omitted(&c("hous"), &c("hos")));
+        assert!(!is_one_letter_omitted(&c("hous"), &c("houses")));
+    }
+
+    #[test]
     fn language_without_plugin_gives_none() {
         assert!(Shared::get_or_start("xx_XX").is_none());
     }
@@ -697,10 +802,40 @@ mod tests {
         assert_eq!(en.verdict("house"), Some(None));
         assert!(en.verdict("hous").unwrap().is_some());
         let suggestions = en.verdict("recieve").unwrap().expect("misspelled");
-        assert!(
-            suggestions.iter().any(|s| s == "receive"),
+        assert_eq!(
+            suggestions.first().map(String::as_str),
+            Some("receive"),
             "{suggestions:?}"
         );
+        assert_eq!(en.verdict("hahaha"), Some(None));
+        assert_eq!(en.verdict("Receive"), Some(None));
+        let suggestions = en.verdict("Recieve").unwrap().expect("misspelled");
+        assert_eq!(
+            suggestions.first().map(String::as_str),
+            Some("Receive"),
+            "{suggestions:?}"
+        );
+    }
+
+    /// braklo/harper-sonnet#1: more than three suggestions, and the obvious
+    /// word among the first ones.
+    #[test]
+    fn english_suggestions_are_a_list() {
+        let en = ready("en_US").expect("English is in the core");
+        let hous = en.verdict("hous").unwrap().expect("misspelled");
+        assert!(hous.len() > 3, "{hous:?}");
+        let rank = hous.iter().position(|s| s == "house");
+        assert!(rank.is_some_and(|r| r < 5), "{hous:?}");
+        for (typo, right) in [
+            ("tomorow", "tomorrow"),
+            ("teh", "the"),
+            ("seperate", "separate"),
+            ("wich", "which"),
+            ("becuase", "because"),
+        ] {
+            let list = en.verdict(typo).unwrap().expect("misspelled");
+            assert!(list.iter().take(5).any(|s| s == right), "{typo}: {list:?}");
+        }
     }
 
     #[test]
