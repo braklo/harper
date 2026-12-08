@@ -21,46 +21,62 @@ export type Settings = {
 	/** The language to check: `en` (built in, the default) or the id of a language plugin such as `de`. */
 	language?: string;
 	/**
-	 * Whose `lintSettings`, `userDictionary` and `ignoredLints` the fields above are: the language
-	 * that was being checked when the settings were saved. Missing in settings from before
-	 * language plugins, which are all English.
+	 * Whose `lintSettings` and `ignoredLints` the fields above are: the language that was being
+	 * checked when the settings were saved. Missing in settings from before language plugins,
+	 * which are all English.
 	 */
 	settingsLanguage?: string;
-	/** Those three for every other language, so that each language keeps its own. */
+	/** Those two for every other language, so that each language keeps its own rules. */
 	otherLanguages?: Record<string, LanguageSettings>;
 };
 
 /** What each language has of its own. */
 export type LanguageSettings = {
 	lintSettings: LintConfig;
+	/** Only in settings saved by earlier versions, which kept a dictionary for each language. */
 	userDictionary?: string[];
 	ignoredLints?: string;
 };
 
 /**
- * `settings` with the dictionary, rules and ignored lints of `language` in the top-level fields,
- * and those of the language they held until now put aside in `otherLanguages`. Settings that
- * already hold `language` (always, for someone who only uses English) are returned as they are.
+ * `settings` with the rules and ignored lints of `language` in the top-level fields, and those of
+ * the language they held until now put aside in `otherLanguages`. The user dictionary is shared
+ * by all languages, since names, terms and abbreviations are right in every one of them; the
+ * lists that earlier versions kept for each language are merged into it. Settings that already
+ * hold `language` (always, for someone who only uses English) keep their rules as they are.
  */
 export function swapLanguageSettings(settings: Settings, language: string): Settings {
 	const owner = settings.settingsLanguage ?? 'en';
-	if (owner === language) {
-		return { ...settings, settingsLanguage: language };
+	const others = { ...(settings.otherLanguages ?? {}) };
+
+	let userDictionary = settings.userDictionary;
+	for (const [other, kept] of Object.entries(others)) {
+		if (kept.userDictionary != null) {
+			userDictionary = [...new Set([...(userDictionary ?? []), ...kept.userDictionary])];
+			others[other] = { lintSettings: kept.lintSettings, ignoredLints: kept.ignoredLints };
+		}
 	}
 
-	const others = { ...(settings.otherLanguages ?? {}) };
+	if (owner === language) {
+		return {
+			...settings,
+			userDictionary,
+			settingsLanguage: language,
+			...(settings.otherLanguages != null && { otherLanguages: others }),
+		};
+	}
+
 	others[owner] = {
 		lintSettings: settings.lintSettings,
-		userDictionary: settings.userDictionary,
 		ignoredLints: settings.ignoredLints,
 	};
-	const mine = others[language] ?? { lintSettings: {}, userDictionary: [] };
+	const mine = others[language] ?? { lintSettings: {} };
 	delete others[language];
 
 	return {
 		...settings,
 		lintSettings: { ...mine.lintSettings },
-		userDictionary: mine.userDictionary ?? [],
+		userDictionary,
 		ignoredLints: mine.ignoredLints,
 		settingsLanguage: language,
 		otherLanguages: others,

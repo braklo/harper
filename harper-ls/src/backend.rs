@@ -100,9 +100,9 @@ impl Backend {
         }
     }
 
-    /// The dictionary path for a language: English keeps `base`, any other language gets its id
-    /// before the extension (`dictionary.txt` becomes `dictionary-de.txt`) or, for a directory-like
-    /// path, at the end.
+    /// Where earlier versions kept the dictionary of a language: English kept `base`, any other
+    /// language got its id before the extension (`dictionary.txt` became `dictionary-de.txt`) or,
+    /// for a directory-like path, at the end.
     fn language_path(base: &Path, language: &str) -> PathBuf {
         if language == "en" {
             return base.to_path_buf();
@@ -223,45 +223,74 @@ impl Backend {
         .context("Unable to save the dictionary to path.")
     }
 
-    async fn load_user_dictionary(&self, language: &str) -> MutableDictionary {
-        let config = self.config.read().await;
+    /// The user and workspace dictionaries are shared by all languages: names, terms and
+    /// abbreviations are right in every one of them. Earlier versions kept a file for each
+    /// language (see [`Self::language_path`]); its words are moved into the shared file and the
+    /// file is removed, so nothing added before is lost.
+    async fn merge_language_dictionary(shared: &Path, language: &str, dialect: Dialect) {
+        let old = Self::language_path(shared, language);
+        if old == shared {
+            return;
+        }
+        let Ok(old_dict) = load_dict(&old, dialect).await else {
+            return;
+        };
 
-        load_dict(
-            Self::language_path(&config.user_dict_path, language),
-            config.dialect,
-        )
-        .await
-        .map_err(|err| info!("{err}"))
-        .unwrap_or(MutableDictionary::new())
+        let mut dict = load_dict(shared, dialect)
+            .await
+            .unwrap_or(MutableDictionary::new());
+        for word in old_dict.words_iter() {
+            dict.append_word(word, DictWordMetadata::default());
+        }
+
+        match save_dict(shared, dict).await {
+            Ok(()) => {
+                if let Err(err) = tokio::fs::remove_file(&old).await {
+                    error!("Unable to remove {}: {err}", old.display());
+                }
+            }
+            Err(err) => error!(
+                "Unable to merge {} into {}: {err}",
+                old.display(),
+                shared.display()
+            ),
+        }
     }
 
-    async fn save_user_dictionary(&self, language: &str, dict: impl Dictionary) -> Result<()> {
+    async fn load_user_dictionary(&self, language: &str) -> MutableDictionary {
+        let config = self.config.read().await;
+        Self::merge_language_dictionary(&config.user_dict_path, language, config.dialect).await;
+
+        load_dict(&config.user_dict_path, config.dialect)
+            .await
+            .map_err(|err| info!("{err}"))
+            .unwrap_or(MutableDictionary::new())
+    }
+
+    async fn save_user_dictionary(&self, dict: impl Dictionary) -> Result<()> {
         let config = self.config.read().await;
 
-        save_dict(Self::language_path(&config.user_dict_path, language), dict)
+        save_dict(&config.user_dict_path, dict)
             .await
             .map_err(|err| anyhow!("Unable to save the dictionary to file: {err}"))
     }
 
     async fn load_workspace_dictionary(&self, language: &str) -> MutableDictionary {
         let config = self.config.read().await;
-        load_dict(
-            Self::language_path(&config.workspace_dict_path, language),
-            config.dialect,
-        )
-        .await
-        .map_err(|err| info!("{err}"))
-        .unwrap_or(MutableDictionary::new())
+        Self::merge_language_dictionary(&config.workspace_dict_path, language, config.dialect)
+            .await;
+
+        load_dict(&config.workspace_dict_path, config.dialect)
+            .await
+            .map_err(|err| info!("{err}"))
+            .unwrap_or(MutableDictionary::new())
     }
 
-    async fn save_workspace_dictionary(&self, language: &str, dict: impl Dictionary) -> Result<()> {
+    async fn save_workspace_dictionary(&self, dict: impl Dictionary) -> Result<()> {
         let config = self.config.read().await;
-        save_dict(
-            Self::language_path(&config.workspace_dict_path, language),
-            dict,
-        )
-        .await
-        .map_err(|err| anyhow!("Unable to save the dictionary to file: {err}"))
+        save_dict(&config.workspace_dict_path, dict)
+            .await
+            .map_err(|err| anyhow!("Unable to save the dictionary to file: {err}"))
     }
 
     async fn save_stats(&self) -> Result<()> {
@@ -948,7 +977,7 @@ impl LanguageServer for Backend {
                 let language = self.document_language(&file_uri).await;
                 let mut dict = self.load_user_dictionary(&language).await;
                 dict.append_word(word, DictWordMetadata::default());
-                self.save_user_dictionary(&language, dict)
+                self.save_user_dictionary(dict)
                     .await
                     .map_err(|err| error!("{err}"))
                     .err();
@@ -970,7 +999,7 @@ impl LanguageServer for Backend {
                 let language = self.document_language(&file_uri).await;
                 let mut dict = self.load_workspace_dictionary(&language).await;
                 dict.append_word(word, DictWordMetadata::default());
-                self.save_workspace_dictionary(&language, dict)
+                self.save_workspace_dictionary(dict)
                     .await
                     .map_err(|err| error!("{err}"))
                     .err();
@@ -1132,5 +1161,37 @@ impl LanguageServer for Backend {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Backend;
+    use harper_core::Dialect;
+    use harper_core::spell::Dictionary;
+    use harper_dictionary_wordlist::load_dict;
+
+    #[tokio::test]
+    async fn merges_a_language_dictionary_into_the_shared_one() {
+        let dir = std::env::temp_dir().join(format!("harper-ls-dict-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shared = dir.join("dictionary.txt");
+        let slovak = dir.join("dictionary-sk.txt");
+        std::fs::write(&shared, "Kubernetes\n").unwrap();
+        std::fs::write(&slovak, "Klocok\nKubernetes\n").unwrap();
+
+        Backend::merge_language_dictionary(&shared, "sk", Dialect::American).await;
+
+        let dict = load_dict(&shared, Dialect::American).await.unwrap();
+        let mut words: Vec<String> = dict.words_iter().map(|w| w.iter().collect()).collect();
+        words.sort();
+        assert_eq!(words, ["Klocok", "Kubernetes"]);
+        assert!(!slovak.exists());
+
+        // English used the shared file already; nothing to merge.
+        Backend::merge_language_dictionary(&shared, "en", Dialect::American).await;
+        assert!(shared.exists());
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

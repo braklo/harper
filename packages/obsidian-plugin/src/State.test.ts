@@ -336,7 +336,7 @@ async function echoLoader(): Promise<(language: string) => Promise<ArrayBuffer |
 	return async (language) => (language === 'xx' ? bytes : null);
 }
 
-test('Each language keeps its own dictionary and rules; English is as it was.', async () => {
+test('Each language keeps its own rules; the dictionary is shared.', async () => {
 	const state = new State(
 		(_) => Promise.resolve(),
 		() => {},
@@ -355,9 +355,9 @@ test('Each language keeps its own dictionary and rules; English is as it was.', 
 
 	const plugin = await state.getSettings();
 	expect(plugin.language).toBe('xx');
-	expect(plugin.userDictionary).toStrictEqual([]);
+	expect(plugin.userDictionary).toStrictEqual(['englishword']);
 	expect(plugin.lintSettings.SpellCheck).toBeUndefined();
-	plugin.userDictionary = ['pluginword'];
+	plugin.userDictionary = ['englishword', 'pluginword'];
 	await state.initializeFromSettings(plugin);
 
 	const back = await state.getSettings();
@@ -366,41 +366,59 @@ test('Each language keeps its own dictionary and rules; English is as it was.', 
 
 	const again = await state.getSettings();
 	expect(again.language).toBe('en');
-	expect(again.userDictionary).toStrictEqual(['englishword']);
+	expect(again.userDictionary).toStrictEqual(['englishword', 'pluginword']);
 	expect(again.lintSettings.SpellCheck).toBe(false);
-	expect(again.otherLanguages?.xx.userDictionary).toStrictEqual(['pluginword']);
+	expect(again.otherLanguages?.xx.userDictionary).toBeUndefined();
 });
 
-test('The plugin gets the words of its own language, and only those.', async () => {
+test('The plugin gets the shared words.', async () => {
 	const state = new State(
 		(_) => Promise.resolve(),
 		() => {},
 		undefined,
 		await echoLoader(),
 	);
-	// `teh` is a word of the English dictionary only; the plugin flags it.
 	await state.initializeFromSettings({
 		useWebWorker: false,
 		lintSettings: {},
-		userDictionary: ['teh'],
+		language: 'xx',
 	});
-
-	const english = await state.getSettings();
-	english.language = 'xx';
-	await state.initializeFromSettings(english);
+	// The plugin flags `teh` ...
 	expect(await state.getLinter().lint('teh', { language: 'plaintext' })).toHaveLength(1);
 
+	// ... until it is in the dictionary, even when it was added in English.
+	const english = await state.getSettings();
+	english.language = 'en';
+	await state.initializeFromSettings(english);
+	const withWord = await state.getSettings();
+	withWord.userDictionary = ['teh'];
+	await state.initializeFromSettings(withWord);
+
 	const plugin = await state.getSettings();
-	plugin.userDictionary = ['teh'];
+	plugin.language = 'xx';
 	await state.initializeFromSettings(plugin);
 	expect(await state.getLinter().lint('teh', { language: 'plaintext' })).toHaveLength(0);
+});
 
-	// Back in English the plugin's list is not applied, and the English one is back.
-	const back = await state.getSettings();
-	back.language = 'en';
-	await state.initializeFromSettings(back);
-	expect((await state.getSettings()).userDictionary).toStrictEqual(['teh']);
-	expect((await state.getSettings()).otherLanguages?.xx.userDictionary).toStrictEqual(['teh']);
+test('The dictionaries earlier versions kept for each language are merged.', async () => {
+	const state = new State(
+		(_) => Promise.resolve(),
+		() => {},
+		undefined,
+		await echoLoader(),
+	);
+	await state.initializeFromSettings({
+		useWebWorker: false,
+		lintSettings: {},
+		userDictionary: ['englishword'],
+		settingsLanguage: 'en',
+		otherLanguages: { xx: { lintSettings: { SpellCheck: false }, userDictionary: ['teh'] } },
+	});
+
+	const settings = await state.getSettings();
+	expect(settings.userDictionary).toStrictEqual(['englishword', 'teh']);
+	expect(settings.otherLanguages?.xx.userDictionary).toBeUndefined();
+	expect(settings.otherLanguages?.xx.lintSettings).toStrictEqual({ SpellCheck: false });
 });
 
 test('Settings from before language plugins are English.', async () => {

@@ -46,15 +46,16 @@ async function setLanguage(context: BrowserContext, page: Page, language: string
 	await expect.poll(() => stored(context, 'language'), { timeout: 60_000 }).toBe(language);
 }
 
+async function storedWords(context: BrowserContext): Promise<string[]> {
+	return (((await stored(context, 'userDictionary')) as string[] | null) ?? []).toSorted();
+}
+
 test.describe('user dictionary of a language plugin', () => {
 	test.skip(({ browserName }) => browserName === 'firefox', 'Uses the background service worker.');
 	test.skip(!existsSync(PLUGIN), `no language plugin at ${PLUGIN}`);
 	test.setTimeout(240_000);
 
-	test('a word is saved for the active language only, and the plugin knows it', async ({
-		context,
-		page,
-	}) => {
+	test('a word is shared by all languages, and the plugin knows it', async ({ context, page }) => {
 		await page.goto(`chrome-extension://${await getExtensionId(context)}/options.html`);
 		await page.setInputFiles('#language-plugin-file', PLUGIN);
 		await expect.poll(() => stored(context, 'language'), { timeout: 120_000 }).toBe('xx');
@@ -64,25 +65,56 @@ test.describe('user dictionary of a language plugin', () => {
 		await replaceEditorContent(getTextarea(page), 'teh cat');
 		await assertPageHasNHighlights(page, 1);
 
-		// ... until the user adds it, which is saved under the language's own key.
+		// ... until the user adds it, which is saved in the one dictionary of all languages.
 		await addWord(context, page, 'teh');
-		await expect.poll(() => stored(context, 'userDictionary:xx')).toEqual(['teh']);
-		expect((await stored(context, 'userDictionary')) ?? []).toEqual([]);
+		await expect.poll(() => storedWords(context)).toEqual(['teh']);
+		expect(await stored(context, 'userDictionary:xx')).toBeNull();
 
 		await page.goto(TEST_PAGE_URL);
 		await replaceEditorContent(getTextarea(page), 'teh cat');
 		await assertNoHighlights(page);
 
-		// English keeps a list of its own, and does not get the plugin's words.
+		// A word added in English goes to the same dictionary.
 		await setLanguage(context, page, 'en');
 		await addWord(context, page, 'englishword');
-		await expect.poll(() => stored(context, 'userDictionary')).toEqual(['englishword']);
-		expect(await stored(context, 'userDictionary:xx')).toEqual(['teh']);
+		await expect.poll(() => storedWords(context)).toEqual(['englishword', 'teh']);
 
 		// Back in the plugin language the stored words are loaded into the plugin again.
 		await setLanguage(context, page, 'xx');
 		await page.goto(TEST_PAGE_URL);
-		await replaceEditorContent(getTextarea(page), 'teh cat');
+		await replaceEditorContent(getTextarea(page), 'teh cat englishword');
 		await assertNoHighlights(page);
+	});
+});
+
+test.describe('user dictionaries of earlier versions', () => {
+	test.skip(({ browserName }) => browserName === 'firefox', 'Uses the background service worker.');
+	test.setTimeout(120_000);
+
+	test('words kept for one language are merged into the shared dictionary', async ({
+		context,
+		page,
+	}) => {
+		await page.goto(`chrome-extension://${await getExtensionId(context)}/options.html`);
+		await page.evaluate(() =>
+			chrome.storage.local.set({
+				userDictionary: ['englishword'],
+				'userDictionary:xx': ['teh', 'englishword'],
+			}),
+		);
+
+		// The words are merged when the background starts again, as after an update.
+		const cdp = await context.newCDPSession(page);
+		await cdp.send('ServiceWorker.enable');
+		await cdp.send('ServiceWorker.stopAllWorkers');
+		const words = await page.evaluate(() =>
+			chrome.runtime.sendMessage({ kind: 'getUserDictionary' }).then((r) => r.words),
+		);
+		expect(words.toSorted()).toEqual(['englishword', 'teh']);
+
+		const read = (key: string) =>
+			page.evaluate(async (k) => (await chrome.storage.local.get({ [k]: null }))[k], key);
+		expect(((await read('userDictionary')) as string[]).toSorted()).toEqual(['englishword', 'teh']);
+		expect(await read('userDictionary:xx')).toBeNull();
 	});
 });

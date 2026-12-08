@@ -1241,7 +1241,8 @@ async function isDomainSet(domain: string): Promise<boolean> {
 
 /** Reset the persistent user dictionary. */
 async function resetDictionary(): Promise<void> {
-	await chrome.storage.local.set({ [languageKey('userDictionary')]: null });
+	await mergeLanguageDictionaries();
+	await chrome.storage.local.set({ userDictionary: null });
 
 	await initializeLinter(await getDialect());
 }
@@ -1253,16 +1254,41 @@ async function addToDictionary(words: string[]): Promise<void> {
 
 	await Promise.all([
 		linter.importWords(exported),
-		chrome.storage.local.set({ [languageKey('userDictionary')]: exported }),
+		chrome.storage.local.set({ userDictionary: exported }),
 	]);
 }
 
-/** Grab the user dictionary from persistent storage. */
+/** Grab the user dictionary from persistent storage. It is shared by all languages. */
 async function getUserDictionary(): Promise<string[]> {
-	const key = languageKey('userDictionary');
-	const resp = await chrome.storage.local.get({ [key]: [] });
+	await mergeLanguageDictionaries();
+	const resp = await chrome.storage.local.get({ userDictionary: [] });
 	// `resetDictionary` stores null, which the default above does not replace.
-	return resp[key] ?? [];
+	return resp.userDictionary ?? [];
+}
+
+let languageDictionariesMerged: Promise<void> | undefined;
+
+/**
+ * Earlier builds kept a dictionary for each language plugin under `userDictionary:<language>`.
+ * Move those words into the shared dictionary once, so nothing added before is lost.
+ */
+function mergeLanguageDictionaries(): Promise<void> {
+	languageDictionariesMerged ??= (async () => {
+		const stored = await chrome.storage.local.get(null);
+		const keys = Object.keys(stored).filter((key) => key.startsWith('userDictionary:'));
+		if (keys.length === 0) {
+			return;
+		}
+		const words = [stored.userDictionary, ...keys.map((key) => stored[key])].flatMap((list) =>
+			Array.isArray(list) ? list : [],
+		);
+		await chrome.storage.local.set({ userDictionary: [...new Set(words)] });
+		await chrome.storage.local.remove(keys);
+	})().catch((err) => {
+		console.error('Failed to merge the dictionaries of the languages:', err);
+		languageDictionariesMerged = undefined;
+	});
+	return languageDictionariesMerged;
 }
 
 /** Record the date the extension was installed, if it's missing. */

@@ -1174,7 +1174,7 @@ async function removeWeirpack(id: string) {
               <div class="flex flex-col gap-2 py-3.5">
                 <div>
                   <h3 id="dictionary-label" class="text-base font-semibold">User Dictionary</h3>
-                  <p id="dictionary-desc" class="text-xs text-gray-600 dark:text-[#d1d5db]!">Add custom words to ignore (one word per line).</p>
+                  <p id="dictionary-desc" class="text-xs text-gray-600 dark:text-[#d1d5db]!">Add custom words to ignore (one word per line). The words apply to all languages.</p>
                 </div>
                 <Textarea
                   bind:value={userDict}

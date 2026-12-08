@@ -27,8 +27,9 @@ use crate::lint_engine::lint_one_input;
 use crate::plugin::PluginLinter;
 
 /// Sync version of harper_dictionary_wordlist::load_dict.
-/// The dictionary file of a language: English keeps `base`, any other language gets its id before
-/// the extension (`dictionary.txt` becomes `dictionary-de.txt`). The same names harper-ls uses.
+/// Where earlier versions kept the dictionary of a language: English kept `base`, any other
+/// language got its id before the extension (`dictionary.txt` became `dictionary-de.txt`). The
+/// same names harper-ls used.
 pub fn language_dict_path(base: &Path, language: &str) -> PathBuf {
     if language == "en" {
         return base.to_path_buf();
@@ -284,14 +285,28 @@ pub fn lint(
     curated_plus_user_dict.add_dictionary(Arc::new(curated_dictionary));
 
     // A plugin is a separate program with its own dictionary, so it cannot share the
-    // `MergedDictionary` built here. Each one is handed the user's words for its own language
-    // (`dictionary-de.txt` for `de`, as in harper-ls), once; it knows them for every file it
-    // lints. The words of a file's own dictionary are added for that file only; see
-    // `lint_one_input`.
+    // `MergedDictionary` built here. Each one is handed the user's words, once; it knows them for
+    // every file it lints. The user dictionary is shared by all languages, as in harper-ls; the
+    // words of a language's own file from earlier versions (`dictionary-de.txt` for `de`) are
+    // added too, since harper-ls merges that file only when it checks a text in that language.
+    // The words of a file's own dictionary are added for that file only; see `lint_one_input`.
     for plugin in lint_options.language.plugins() {
-        let words = load_dict(&language_dict_path(&user_dict_path, &plugin.id()))
-            .map(|dict| dict.words_iter().map(|w| w.iter().collect()).collect())
-            .unwrap_or_default();
+        let mut paths = vec![user_dict_path.clone()];
+        let old_path = language_dict_path(&user_dict_path, &plugin.id());
+        if old_path != user_dict_path {
+            paths.push(old_path);
+        }
+        let mut words: Vec<String> = paths
+            .iter()
+            .filter_map(|path| load_dict(path).ok())
+            .flat_map(|dict| {
+                dict.words_iter()
+                    .map(|w| w.iter().collect())
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        words.sort();
+        words.dedup();
         plugin.set_user_words(words)?;
     }
 

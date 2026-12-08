@@ -162,7 +162,7 @@ fn lints_in_teh_cat(wasm: &str, dict_dir: &std::path::Path) -> usize {
 }
 
 #[test]
-fn a_plugin_gets_the_user_words_of_its_own_language_only() {
+fn a_plugin_gets_the_shared_user_words() {
     let Some(wasm) = build_echo() else { return };
     let wasm = wasm.to_str().unwrap();
     let dir = std::env::temp_dir().join(format!("harper-cli-words-{}", std::process::id()));
@@ -170,20 +170,21 @@ fn a_plugin_gets_the_user_words_of_its_own_language_only() {
 
     assert_eq!(lints_in_teh_cat(wasm, &dir), 1, "no words: teh is flagged");
 
-    // The English dictionary is not the plugin's: `dictionary.txt` holds English words.
+    // The user dictionary is shared by all languages.
     std::fs::write(dir.join("dictionary.txt"), "teh\n").unwrap();
     assert_eq!(
         lints_in_teh_cat(wasm, &dir),
-        1,
-        "English words do not reach `xx`"
+        0,
+        "the shared word reaches `xx`"
     );
 
-    // The plugin's language (`xx`) has its own file next to it.
+    // Earlier versions kept the words of `xx` in a file of its own; they still reach the plugin.
+    std::fs::remove_file(dir.join("dictionary.txt")).unwrap();
     std::fs::write(dir.join("dictionary-xx.txt"), "teh\n").unwrap();
     assert_eq!(
         lints_in_teh_cat(wasm, &dir),
         0,
-        "the word of `xx` reaches the plugin"
+        "the word of `xx` from an earlier version reaches the plugin"
     );
 
     std::fs::remove_dir_all(&dir).ok();
