@@ -77,10 +77,13 @@ browser.storage.onChanged.addListener((changes, area) => {
 });
 
 // Settings link in the popup (see popup.js): open the settings page as a tab in a main window,
-// which also works when the popup belongs to a compose window.
-browser.runtime.onMessage.addListener((message) => {
-	if (message?.kind !== 'thunderbirdOpenOptions') return;
-	return openOptionsInMainWindow();
+// which also works when the popup belongs to a compose window. The popup asks through a port, which
+// the extension's own background script does not listen to.
+browser.runtime.onConnect.addListener((port) => {
+	if (port.name !== 'thunderbirdOpenOptions') return;
+	openOptionsInMainWindow()
+		.catch((e) => console.error('[harper] could not open the settings', e))
+		.finally(() => port.postMessage('done'));
 });
 
 async function openOptionsInMainWindow() {
