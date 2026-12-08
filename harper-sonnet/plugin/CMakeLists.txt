@@ -16,6 +16,23 @@ find_package(Qt6 REQUIRED COMPONENTS Core)
 # vendored private headers declare.
 find_library(SONNET_CORE_LIBRARY NAMES KF6SonnetCore libKF6SonnetCore.so.6 REQUIRED)
 
+# The headers in sonnet/ are copies of Sonnet's private headers from this
+# version. Sonnet does not keep them stable (KF 6.32 changed isCorrect and
+# suggest to QStringView), so building against another version may give a
+# plugin that does not load. Update the copies from that Sonnet tag first.
+set(SONNET_HEADERS_VERSION "6.32")
+get_filename_component(_sonnet_real "${SONNET_CORE_LIBRARY}" REALPATH)
+if(_sonnet_real MATCHES "\\.so\\.([0-9]+\\.[0-9]+)")
+    set(SONNET_RUNTIME_VERSION "${CMAKE_MATCH_1}")
+    if(NOT SONNET_RUNTIME_VERSION VERSION_EQUAL SONNET_HEADERS_VERSION)
+        message(WARNING "Installed Sonnet is ${SONNET_RUNTIME_VERSION}, the headers in plugin/sonnet/ are from "
+                        "${SONNET_HEADERS_VERSION}. The plugin may not load; check it with plugintest or "
+                        "harper-sonnet-check after building.")
+    else()
+        message(STATUS "Sonnet ${SONNET_RUNTIME_VERSION} matches the headers in plugin/sonnet/")
+    endif()
+endif()
+
 set(HARPER_SONNET_LIB "${CMAKE_CURRENT_SOURCE_DIR}/../target/release/libharper_sonnet.a"
     CACHE FILEPATH "Rust static library from cargo build --release")
 if(NOT EXISTS "${HARPER_SONNET_LIB}")
@@ -34,3 +51,8 @@ target_link_options(sonnet_harper PRIVATE "LINKER:--exclude-libs,ALL")
 add_executable(plugintest test/plugintest.cpp)
 target_include_directories(plugintest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/sonnet)
 target_link_libraries(plugintest PRIVATE Qt6::Core ${SONNET_CORE_LIBRARY})
+
+# Login check: does the installed plugin still load after a KDE Frameworks
+# update? Shows a notification when not (see README).
+add_executable(harper-sonnet-check test/check.cpp)
+target_link_libraries(harper-sonnet-check PRIVATE Qt6::Core)
