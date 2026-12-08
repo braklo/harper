@@ -1,0 +1,93 @@
+# Unofficial Harper SK build: harper-ls and harper-cli for Linux, Windows and macOS.
+# Builds the source of a release tag (default build/v3.3.0-sk.1), not this branch.
+# Runs on a push to ci/sk-binaries or by hand. Publishes nothing: the result is the
+# run's artifacts (archive, .sha256, BUILD_INFO per target). Based on binaries.yml.
+name: SK binaries
+
+on:
+  push:
+    branches: ["ci/sk-binaries"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag in braklo/harper to build"
+        required: true
+        default: "build/v3.3.0-sk.1"
+
+permissions:
+  contents: read
+
+env:
+  SRC_TAG: ${{ inputs.tag || 'build/v3.3.0-sk.1' }}
+
+jobs:
+  binaries:
+    name: ${{ matrix.project }} - ${{ matrix.platform.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [harper-ls, harper-cli]
+        platform:
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, exe: ".exe", ext: zip }
+          - { os: macOS-latest, target: x86_64-apple-darwin, exe: "", ext: tar.gz }
+          - { os: macOS-latest, target: aarch64-apple-darwin, exe: "", ext: tar.gz }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, exe: "", ext: tar.gz }
+          - { os: ubuntu-latest, target: aarch64-unknown-linux-gnu, exe: "", ext: tar.gz }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, exe: "", ext: tar.gz }
+          - { os: ubuntu-latest, target: aarch64-unknown-linux-musl, exe: "", ext: tar.gz }
+    runs-on: ${{ matrix.platform.os }}
+    steps:
+      - name: Checkout the release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SRC_TAG }}
+          persist-credentials: false
+      - name: Build binary
+        uses: houseabsolute/actions-rust-cross@21b0f18dc621b25bfae556ff2791fca4173121e8 # v1.0.8
+        with:
+          use-rust-cache: false
+          command: build
+          target: ${{ matrix.platform.target }}
+          args: "--locked --release --bin ${{ matrix.project }}"
+          force-use-cross: ${{ matrix.platform.os == 'ubuntu-latest' }}
+          strip: true
+      - name: Package, checksum and BUILD_INFO
+        shell: bash
+        env:
+          PROJECT: ${{ matrix.project }}
+          TARGET: ${{ matrix.platform.target }}
+          EXE: ${{ matrix.platform.exe }}
+          EXT: ${{ matrix.platform.ext }}
+        run: |
+          set -euo pipefail
+          version="${SRC_TAG#build/v}"
+          name="$PROJECT-$version-$TARGET.$EXT"
+          mkdir -p out
+          cd "target/$TARGET/release"
+          if [[ "$EXT" == zip ]]; then
+            7z a "../../../out/$name" "$PROJECT$EXE"
+          else
+            tar czvf "../../../out/$name" "$PROJECT$EXE"
+          fi
+          cd - >/dev/null
+          cd out
+          if command -v sha256sum >/dev/null; then sha256sum "$name" > "$name.sha256"; else shasum -a 256 "$name" > "$name.sha256"; fi
+          cd ..
+          {
+            echo "project   $PROJECT"
+            echo "target    $TARGET"
+            echo "tag       $SRC_TAG"
+            echo "commit    $(git rev-parse HEAD)"
+            echo "rustc     $(rustc -V)"
+            echo "cargo     $(cargo -V)"
+            echo "cross     $(cross --version 2>/dev/null | head -1 || echo 'not used')"
+            echo "runner    $RUNNER_OS $RUNNER_ARCH (${ImageOS:-?} ${ImageVersion:-?})"
+            echo "run       $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } > "out/BUILD_INFO-$PROJECT-$TARGET.txt"
+          cat "out/BUILD_INFO-$PROJECT-$TARGET.txt" "out/$name.sha256"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.project }}-${{ matrix.platform.target }}
+          path: out/
+          if-no-files-found: error
