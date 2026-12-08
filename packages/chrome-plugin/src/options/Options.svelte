@@ -9,6 +9,7 @@ import {
 } from 'harper.js';
 import { tick } from 'svelte';
 import logo from '/logo.png';
+import { SHOW_LANGUAGE_BADGE_KEY } from '../contentScript/languageBadge';
 import ProtocolClient from '../ProtocolClient';
 import { type InstalledPlugin, removePlugin, savePlugin } from '../pluginStore';
 import type { DomainStatus, Hotkey, Modifier, WeirpackMeta } from '../protocol';
@@ -88,6 +89,11 @@ let statusMessage = $state('');
 let language = $state('en');
 let installedLanguages: InstalledPlugin[] = $state([]);
 let languageBusy = $state(false);
+let showLanguageBadge = $state(true);
+
+chrome.storage.local.get({ [SHOW_LANGUAGE_BADGE_KEY]: true }).then((items) => {
+	showLanguageBadge = items[SHOW_LANGUAGE_BADGE_KEY] !== false;
+});
 let languageError = $state('');
 
 let rulesRequest = 0;
@@ -373,6 +379,12 @@ $effect(() => {
 
 function updateLintConfig(nextConfig: LintConfig) {
 	lintConfig = nextConfig;
+}
+
+function setShowLanguageBadge(value: boolean): void {
+	if (showLanguageBadge === value) return;
+	showLanguageBadge = value;
+	chrome.storage.local.set({ [SHOW_LANGUAGE_BADGE_KEY]: value });
 }
 
 function setIsolateEnglish(value: boolean): void {
@@ -727,6 +739,51 @@ async function removeWeirpack(id: string) {
               {#if languageError}
                 <p class="text-xs text-red-600">{languageError}</p>
               {/if}
+            </div>
+
+            <!-- Show Language Next to the Field -->
+            <div class="flex items-center justify-between gap-4">
+              <div class="flex flex-col">
+                <h3 id="badge-label" class="text-base font-semibold">Show Language Next to the Field</h3>
+                <p id="badge-desc" class="text-xs text-gray-600 dark:text-[#d1d5db]!">With a language plugin installed, show the active language in the corner of the text field you are typing in.</p>
+              </div>
+
+              <div class="h-9 w-48 shrink-0 rounded-lg border border-gray-200 p-1 dark:border-slate-700 dark:bg-slate-900">
+                <div
+                  class="relative flex h-full w-full"
+                  role="radiogroup"
+                  aria-labelledby="badge-label" aria-describedby="badge-desc"
+                >
+                  <div
+                    class="absolute inset-y-0 left-0 w-1/2 rounded-md bg-primary transition-transform duration-300 ease-out motion-reduce:transition-none"
+                    class:translate-x-0={showLanguageBadge}
+                    class:translate-x-full={!showLanguageBadge}
+                  ></div>
+
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={showLanguageBadge}
+                    tabindex={showLanguageBadge ? 0 : -1}
+                    onkeydown={(e) => handleRadioKeydown(e, setShowLanguageBadge)}
+                    class="relative z-10 flex-1 cursor-pointer rounded-md py-1 text-center text-xs font-semibold transition-colors duration-200 motion-reduce:transition-none {showLanguageBadge ? 'text-black' : 'text-gray-500 hover:text-gray-900 dark:text-[#d1d5db]! dark:hover:text-white!'}"
+                    onclick={() => setShowLanguageBadge(true)}
+                  >
+                    On
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={!showLanguageBadge}
+                    tabindex={!showLanguageBadge ? 0 : -1}
+                    onkeydown={(e) => handleRadioKeydown(e, setShowLanguageBadge)}
+                    class="relative z-10 flex-1 cursor-pointer rounded-md py-1 text-center text-xs font-semibold transition-colors duration-200 motion-reduce:transition-none {!showLanguageBadge ? 'text-black' : 'text-gray-500 hover:text-gray-900 dark:text-[#d1d5db]! dark:hover:text-white!'}"
+                    onclick={() => setShowLanguageBadge(false)}
+                  >
+                    Off
+                  </button>
+                </div>
+              </div>
             </div>
           </Card>
 

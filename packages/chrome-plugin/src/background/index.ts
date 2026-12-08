@@ -938,6 +938,26 @@ async function initializeLinter(dialect: Dialect) {
 	]);
 
 	await linter.setup();
+	await showLanguageOnIcon().catch((err) => console.error('Failed to show the language:', err));
+}
+
+/**
+ * Show the active language on the toolbar button, so it can be seen where no label is shown next
+ * to the field (Thunderbird's compose window). With English only there is nothing to tell apart.
+ */
+async function showLanguageOnIcon(): Promise<void> {
+	if (chrome.action?.setBadgeText == null) {
+		return;
+	}
+
+	const installed = await listPlugins();
+	const name =
+		language === 'en' ? 'English' : (installed.find((p) => p.id === language)?.name ?? language);
+	await chrome.action.setBadgeText({ text: installed.length === 0 ? '' : language.toUpperCase() });
+	await chrome.action.setBadgeBackgroundColor({ color: '#4b5563' });
+	const manifest = chrome.runtime.getManifest();
+	const title = manifest.action?.default_title ?? manifest.name;
+	await chrome.action.setTitle({ title: installed.length === 0 ? title : `Harper: ${name}` });
 }
 
 /** The storage key for a per-language setting: English keeps the plain name. */

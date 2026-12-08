@@ -13,6 +13,7 @@ import isWordPress from '../isWordPress';
 import ProtocolClient from '../ProtocolClient';
 import transmitsNoData from '../transmitsNoData';
 import { createGoogleDocsBridgeSync, isGoogleDocsPage } from './googleDocs';
+import { startLanguageBadge } from './languageBadge';
 
 if (isWordPress() || isSubstack()) {
 	ProtocolClient.setDomainEnabled(window.location.hostname, true, false);
@@ -73,6 +74,31 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
 		fw.update();
 	}
 });
+
+if (!isGoogleDocsPage()) {
+	startLanguageBadge(
+		async () => {
+			const { language, installed } = await ProtocolClient.getLanguage();
+			// With English only there is no choice to show.
+			if (installed.length === 0) {
+				return { code: '', label: '' };
+			}
+			const plugin = installed.find((p) => p.id === language);
+			return {
+				code: language.toUpperCase(),
+				label: language === 'en' ? 'English' : (plugin?.name ?? language),
+			};
+		},
+		// Not ProtocolClient.getDomainEnabled(): that also clears the lint cache, on every focus.
+		async () =>
+			(
+				await chrome.runtime.sendMessage({
+					kind: 'getDomainStatus',
+					domain: window.location.hostname,
+				})
+			).enabled,
+	);
+}
 
 function padWithContext(source: string, start: number, end: number, contextLength: number): string {
 	const normalizedStart = Math.max(0, Math.min(start, source.length));
