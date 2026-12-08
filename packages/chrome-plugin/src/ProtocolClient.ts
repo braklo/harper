@@ -1,4 +1,10 @@
-import type { Dialect, LintConfig, LintOptions, StructuredLintConfig } from 'harper.js';
+import type {
+	Dialect,
+	LintConfig,
+	LintOptions,
+	PluginDialectInfo,
+	StructuredLintConfig,
+} from 'harper.js';
 import type { UnpackedLintGroups } from 'lint-framework';
 import { LRUCache } from 'lru-cache';
 import type { InstalledPlugin } from './pluginStore';
@@ -97,9 +103,21 @@ export default class ProtocolClient {
 	}
 
 	/** The language being checked (`en` or a plugin id) and the language plugins installed. */
-	public static async getLanguage(): Promise<{ language: string; installed: InstalledPlugin[] }> {
-		const { language, installed } = await chrome.runtime.sendMessage({ kind: 'getLanguage' });
-		return { language, installed };
+	public static async getLanguage(): Promise<{
+		language: string;
+		installed: InstalledPlugin[];
+		dialects: PluginDialectInfo[];
+		dialect: string | null;
+	}> {
+		const { language, installed, dialects, dialect } = await chrome.runtime.sendMessage({
+			kind: 'getLanguage',
+		});
+		return { language, installed, dialects: dialects ?? [], dialect: dialect ?? null };
+	}
+
+	public static async setPluginDialect(dialect: string): Promise<void> {
+		this.lintCache.clear();
+		await chrome.runtime.sendMessage({ kind: 'setPluginDialect', dialect });
 	}
 
 	public static async setLanguage(language: string): Promise<void> {
@@ -280,11 +298,14 @@ export default class ProtocolClient {
 
 	public static async addWeirpack(filename: string, bytes: Uint8Array): Promise<void> {
 		this.lintCache.clear();
-		await chrome.runtime.sendMessage({
+		const response = await chrome.runtime.sendMessage({
 			kind: 'addWeirpack',
 			filename,
 			bytes: Array.from(bytes),
 		});
+		if (response?.error) {
+			throw new Error(response.error);
+		}
 	}
 
 	public static async removeWeirpack(id: string): Promise<void> {

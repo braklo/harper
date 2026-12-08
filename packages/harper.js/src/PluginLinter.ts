@@ -355,6 +355,7 @@ export default class PluginLinter implements Linter {
 	private config: LintConfig | undefined;
 	private ignored = new Set<bigint>();
 	private words: string[] = [];
+	private dialect: string | null = null;
 
 	constructor(init: PluginLinterInit) {
 		this.runtimePromise = PluginRuntime.load(init.plugin);
@@ -398,6 +399,7 @@ export default class PluginLinter implements Linter {
 		const wire = await this.call<PluginLintWire[]>('lint', {
 			text,
 			format: toFormat(options?.language),
+			dialect: this.dialect,
 			config,
 			user_words: this.words,
 			message_language: globalThis.navigator?.language,
@@ -585,7 +587,20 @@ export default class PluginLinter implements Linter {
 		return [...this.words];
 	}
 
-	/** Plugin dialects are named by the plugin, see `info()`. They are not English `Dialect`s. */
+	/** The id of the dialect the plugin checks, one of `info().dialects`; `null` for its default. */
+	async getPluginDialect(): Promise<string | null> {
+		return this.dialect;
+	}
+
+	/** Check in the dialect with this id, one of `info().dialects`; `null` for the plugin's default. */
+	async setPluginDialect(id: string | null): Promise<void> {
+		this.dialect = id;
+	}
+
+	/**
+	 * Plugin dialects are named by the plugin, see `info()` and `setPluginDialect`. They are not
+	 * English `Dialect`s.
+	 */
 	async getDialect(): Promise<Dialect> {
 		return 0 as Dialect;
 	}

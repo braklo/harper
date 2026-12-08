@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, test } from 'vitest';
+import { beforeAll, describe, expect, test, vi } from 'vitest';
 import { binary } from './binaries/binary';
 import LocalLinter from './LocalLinter';
 import PluginLinter, { answersTo, structureRules } from './PluginLinter';
@@ -92,6 +92,21 @@ describe('PluginLinter', () => {
 		await linter.setLintConfig({ Repeat: false });
 		const lints = await linter.lint('teh cat cat', { language: 'plaintext' });
 		expect(lints.map((l) => l.lint_kind())).toEqual(['Spelling']);
+	});
+
+	test('asks the plugin for the dialect it was given', async () => {
+		const linter = new PluginLinter({ plugin: bytes });
+		expect(await linter.getPluginDialect()).toBeNull();
+
+		// The request is only visible on the private call.
+		const call = vi.spyOn(linter as any, 'call');
+		await linter.lint('teh', { language: 'plaintext' });
+		expect(call).toHaveBeenLastCalledWith('lint', expect.objectContaining({ dialect: null }));
+
+		await linter.setPluginDialect('std');
+		expect(await linter.getPluginDialect()).toBe('std');
+		expect(await linter.lint('teh', { language: 'plaintext' })).toHaveLength(1);
+		expect(call).toHaveBeenLastCalledWith('lint', expect.objectContaining({ dialect: 'std' }));
 	});
 
 	test('takes user words', async () => {

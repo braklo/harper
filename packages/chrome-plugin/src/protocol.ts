@@ -1,4 +1,10 @@
-import type { Dialect, LintConfig, LintOptions, StructuredLintConfig } from 'harper.js';
+import type {
+	Dialect,
+	LintConfig,
+	LintOptions,
+	PluginDialectInfo,
+	StructuredLintConfig,
+} from 'harper.js';
 import type { UnpackedLintGroups } from 'lint-framework';
 import type { InstalledPlugin } from './pluginStore';
 
@@ -12,6 +18,7 @@ export type Request =
 	| GetDialectRequest
 	| GetLanguageRequest
 	| SetLanguageRequest
+	| SetPluginDialectRequest
 	| GetIsolateEnglishRequest
 	| SetIsolateEnglishRequest
 	| GetOpenSuggestionsOnHoverRequest
@@ -50,6 +57,7 @@ export type Response =
 	| GetConfigResponse
 	| GetStructuredConfigResponse
 	| UnitResponse
+	| AddWeirpackResponse
 	| ClearIgnoredLintsResponse
 	| GetLintDescriptionsResponse
 	| GetDialectResponse
@@ -120,11 +128,22 @@ export type GetLanguageResponse = {
 	language: string;
 	/** The language plugins installed in this browser. */
 	installed: InstalledPlugin[];
+	/** The dialects of the language plugin being checked; empty for English and for a plugin
+	 * without dialects (English dialects are `getDialect`'s). */
+	dialects: PluginDialectInfo[];
+	/** The id of the plugin dialect being checked, one of `dialects`; `null` when there are none. */
+	dialect: string | null;
 };
 
 export type SetLanguageRequest = {
 	kind: 'setLanguage';
 	language: string;
+};
+
+/** Check the language plugin being checked in its dialect with this id. */
+export type SetPluginDialectRequest = {
+	kind: 'setPluginDialect';
+	dialect: string;
 };
 
 export type GetOpenSuggestionsOnHoverRequest = {
@@ -413,6 +432,12 @@ export type AddWeirpackRequest = {
 	kind: 'addWeirpack';
 	filename: string;
 	bytes: number[];
+};
+
+export type AddWeirpackResponse = {
+	kind: 'addWeirpack';
+	/** Why the Weirpack was not added; `null` when it was. */
+	error: string | null;
 };
 
 export type RemoveWeirpackRequest = {
