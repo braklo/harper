@@ -107,6 +107,11 @@ Open the extension's options, choose the plugin file under **Add a language plug
 The extension keeps the file, so this is needed only once.
 The command **Switch to the next language** cycles through English and the installed languages; give it a key under `chrome://extensions/shortcuts`.
 
+A build of the extension for one language can carry its plugin, so it checks that language right after installation.
+Build it with `HARPER_BUNDLED_PLUGINS` set to the plugin files (separated like `PATH`) and `HARPER_DEFAULT_LANGUAGE` set to the language id, for example `HARPER_BUNDLED_PLUGINS=/path/to/harper-de.wasm HARPER_DEFAULT_LANGUAGE=de just build-firefox-plugin`.
+A bundled plugin is listed in the options like an added one, but it cannot be removed; a plugin the user adds for the same language replaces it.
+The default language applies only to a new installation: a language the user has chosen is kept, and so is English in a profile that has used the extension before.
+
 ## `harper.js`
 
 ```js

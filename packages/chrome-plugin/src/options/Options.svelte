@@ -12,6 +12,7 @@ import { tick } from 'svelte';
 import logo from '/logo.png';
 import { SHOW_LANGUAGE_BADGE_KEY } from '../contentScript/languageBadge';
 import ProtocolClient from '../ProtocolClient';
+import { findBundledPlugin } from '../bundledPlugins';
 import { type InstalledPlugin, removePlugin, savePlugin } from '../pluginStore';
 import type { DomainStatus, Hotkey, Modifier, WeirpackMeta } from '../protocol';
 import { ActivationKey } from '../protocol';
@@ -201,7 +202,8 @@ async function deleteLanguage(id: string) {
 	try {
 		await removePlugin(id);
 		if (language === id) {
-			await ProtocolClient.setLanguage('en');
+			// A bundled plugin for the language takes the removed one's place.
+			await ProtocolClient.setLanguage(findBundledPlugin(id) == null ? 'en' : id);
 			await reloadRules();
 		}
 		applyLanguageState(await ProtocolClient.getLanguage());
@@ -747,12 +749,14 @@ async function removeWeirpack(id: string) {
               <div class="flex items-center justify-between text-sm">
                 <span>
                   {plugin.name} <span class="text-xs text-gray-600 dark:text-[#d1d5db]!">
-                    ({plugin.id}, version {plugin.version}, {(plugin.size / 1_000_000).toFixed(0)} MB)
+                    ({plugin.id}, version {plugin.version}, {(plugin.size / 1_000_000).toFixed(0)} MB{#if plugin.bundled}, included in the extension{:else if findBundledPlugin(plugin.id)}, replaces the one included in the extension{/if})
                   </span>
                 </span>
-                <Button size="xs" color="white" class="cursor-pointer" disabled={languageBusy} on:click={() => deleteLanguage(plugin.id)}>
-                  Remove
-                </Button>
+                {#if !plugin.bundled}
+                  <Button size="xs" color="white" class="cursor-pointer" disabled={languageBusy} on:click={() => deleteLanguage(plugin.id)}>
+                    Remove
+                  </Button>
+                {/if}
               </div>
             {/each}
 

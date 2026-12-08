@@ -8,8 +8,9 @@ import {
 	unpackWeirpackBytes,
 } from 'harper.js';
 import { type UnpackedLintGroups, unpackLint } from 'lint-framework';
+import { defaultLanguage } from '../bundledPlugins';
 import type { PopupState } from '../PopupState';
-import { getPluginBytes, listPlugins } from '../pluginStore';
+import { getPluginSource, listPlugins } from '../pluginStore';
 import {
 	ActivationKey,
 	type AddToUserDictionaryRequest,
@@ -194,14 +195,17 @@ const defaultEnabledDomains = [
 ] as const;
 const defaultEnabledDomainSet = new Set<string>(defaultEnabledDomains);
 
-let linterReady = getLanguage()
-	.then(async (l) => {
+let linterReady = getStartLanguage()
+	.finally(() => setInstalledOnIfMissing())
+	.then(async ({ language: l, stored }) => {
 		language = l;
-		return getDialect();
+		await setDialect(await getDialect());
+		// Keep the language a new profile starts with, so it stays once the profile is not new.
+		if (!stored && defaultLanguage !== 'en') {
+			await chrome.storage.local.set({ language });
+		}
 	})
-	.then(setDialect)
 	.catch((err) => console.error('Failed to initialize linter:', err));
-setInstalledOnIfMissing();
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
 	if (areaName !== 'local') {
@@ -1011,14 +1015,14 @@ async function initializeLinter(dialect: Dialect) {
 		linter.dispose();
 	}
 
-	const pluginBytes = language === 'en' ? null : await getPluginBytes(language);
-	if (language !== 'en' && pluginBytes == null) {
+	const plugin = language === 'en' ? null : await getPluginSource(language);
+	if (language !== 'en' && plugin == null) {
 		console.warn(`Harper: the language plugin '${language}' is not installed; using English.`);
 		language = 'en';
 	}
 
-	if (pluginBytes != null) {
-		linter = new PluginLinter({ plugin: pluginBytes });
+	if (plugin != null) {
+		linter = new PluginLinter({ plugin });
 	} else {
 		linter = new LocalLinter({
 			binary: createBinaryModuleFromUrl(chrome.runtime.getURL('./wasm/harper_wasm_bg.wasm')),
@@ -1080,9 +1084,16 @@ function languageKey(name: string): string {
 	return language === 'en' ? name : `${name}:${language}`;
 }
 
-async function getLanguage(): Promise<string> {
-	const resp = await chrome.storage.local.get({ language: 'en' });
-	return typeof resp.language === 'string' ? resp.language : 'en';
+/**
+ * The language to start with: the one stored, or else the build's default language
+ * (`HARPER_DEFAULT_LANGUAGE`, English unless set) in a new profile. A profile that has run Harper
+ * before (`installedOn` is set) and has no language stored was checking English, and keeps it.
+ * Read it before `setInstalledOnIfMissing`.
+ */
+async function getStartLanguage(): Promise<{ language: string; stored: boolean }> {
+	const resp = await chrome.storage.local.get({ language: null, installedOn: null });
+	if (typeof resp.language === 'string') return { language: resp.language, stored: true };
+	return { language: resp.installedOn == null ? defaultLanguage : 'en', stored: false };
 }
 
 /**
