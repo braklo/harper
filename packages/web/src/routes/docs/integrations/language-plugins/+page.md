@@ -69,6 +69,16 @@ Copying the file there by hand, named `harper-<language>.wasm`, works just as we
 With the default setting, `"language": "auto"`, `harper-ls` checks each document in the language of an installed plugin when the document (for source code: its comments) is written in that language, and in English otherwise.
 A plugin added to the directory, or a new version of one, is used without restarting `harper-ls`.
 
+A document needs about ten words before its language can be told. Until then it is checked in English, or in the language you set as `fallbackLanguage`, useful when most of what you write is in that language:
+
+```json
+{
+  "harper-ls": {
+    "fallbackLanguage": "<language>"
+  }
+}
+```
+
 To check every document in one language instead, set `language` to the plugin's id or one of the names it answers to (`harper-cli plugin list` shows them):
 
 ```json

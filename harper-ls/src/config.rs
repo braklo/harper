@@ -79,6 +79,9 @@ pub struct Config {
     /// `harper-<language>.wasm` in `plugin_dir`), or `"auto"`, the default, which picks an installed
     /// plugin whose language the text is written in, and English otherwise.
     pub language: String,
+    /// With `"language": "auto"`, the language of a prose document whose text is too short to
+    /// tell its language and that has no language yet: `"en"`, the default, or a plugin id or name.
+    pub fallback_language: String,
     /// A dialect of a plugin language that is no English one (`"dialect": "Swiss"`,
     /// `"language": {"German": "Austrian"}`). A `language` that names a dialect (`"Swiss"`,
     /// `"de-CH"`) says the same; see `PluginRegistry::linter_for`.
@@ -213,6 +216,19 @@ impl Config {
             };
         }
 
+        if let Some(v) = value.get("fallbackLanguage") {
+            let Some(language) = v.as_str() else {
+                bail!("fallbackLanguage must be a string.");
+            };
+            base.fallback_language = if language.eq_ignore_ascii_case("english") {
+                "en".to_owned()
+            } else if language.eq_ignore_ascii_case("auto") {
+                bail!("fallbackLanguage must be \"en\" or the id or name of a language plugin.");
+            } else {
+                valid_language(language)?.to_owned()
+            };
+        }
+
         if let Some(v) = value.get("pluginDirectory") {
             let Some(path) = v.as_str() else {
                 bail!("pluginDirectory must be a string.");
@@ -286,6 +302,7 @@ impl Default for Config {
             markdown_options: MarkdownOptions::default(),
             dialect: Dialect::American,
             language: "auto".to_owned(),
+            fallback_language: "en".to_owned(),
             plugin_dialect: None,
             plugin_dir: config_dir().unwrap().join("harper/plugins"),
             max_file_length: 120_000,
@@ -386,6 +403,24 @@ mod tests {
                 )
                 .is_err()
             );
+        }
+    }
+
+    #[test]
+    fn fallback_language_defaults_to_english_and_validates() {
+        assert_eq!(Config::default().fallback_language, "en");
+
+        let parse = |v: Value| {
+            Config::from_lsp_config(
+                std::path::Path::new("."),
+                json!({ "harper-ls": { "fallbackLanguage": v } }),
+            )
+        };
+        assert_eq!(parse(json!("sk")).unwrap().fallback_language, "sk");
+        assert_eq!(parse(json!("Slovak")).unwrap().fallback_language, "Slovak");
+        assert_eq!(parse(json!("English")).unwrap().fallback_language, "en");
+        for bad in [json!(""), json!("../sk"), json!("auto"), json!(3)] {
+            assert!(parse(bad).is_err());
         }
     }
 

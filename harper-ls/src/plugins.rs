@@ -41,12 +41,13 @@ pub fn plugin_format(language_id: &str) -> Option<&'static str> {
 const MIN_WORDS_FOR_LANGUAGE_DETECTION: usize = 10;
 
 /// The language to check a document in: the configured one, or for `auto` the language of the
-/// text, once there is enough of it to tell (earlier: whatever it was before, else English).
+/// text, once there is enough of it to tell (earlier: whatever it was before, else `fallback`).
 /// Only prose is looked at (`text` is the prose: for source code, its comments); anything else
 /// stays English unless a language is configured.
 pub fn choose_language(
     plugins: &PluginRegistry,
     configured: &str,
+    fallback: &str,
     is_prose: bool,
     text: &str,
     previous: Option<String>,
@@ -66,7 +67,15 @@ pub fn choose_language(
             .detect(text, plugin_dir)
             .unwrap_or_else(|| "en".to_owned());
     }
-    previous.unwrap_or_else(|| "en".to_owned())
+    if let Some(previous) = previous {
+        return previous;
+    }
+    if !is_prose || fallback == "en" {
+        return "en".to_owned();
+    }
+    plugins
+        .resolve(fallback, plugin_dir)
+        .unwrap_or_else(|| fallback.to_owned())
 }
 
 #[cfg(feature = "plugins")]
@@ -449,6 +458,7 @@ mod tests {
             choose_language(
                 &registry,
                 configured,
+                "en",
                 plugin_format(id).is_some(),
                 text,
                 previous.map(str::to_owned),
@@ -481,6 +491,46 @@ mod tests {
         assert_eq!(pick("echolalia", "markdown", "hello", None), "xx");
         assert_eq!(pick("Standard", "markdown", "hello", None), "xx");
         assert_eq!(pick("Klingon", "markdown", "hello", None), "Klingon");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Text too short to tell its language, in a document with no language yet, is checked in
+    /// the fallback language; anything that can be told is not.
+    #[test]
+    fn short_text_is_checked_in_the_fallback_language() {
+        let Some(dir) = install_echo() else { return };
+        let registry = PluginRegistry::new();
+        let pick = |fallback: &str, id: &str, text: &str, previous: Option<&str>| {
+            choose_language(
+                &registry,
+                "auto",
+                fallback,
+                plugin_format(id).is_some(),
+                text,
+                previous.map(str::to_owned),
+                &dir,
+            )
+        };
+
+        assert_eq!(pick("xx", "markdown", "teh cat", None), "xx");
+        // A name the plugin answers to works as well as its id.
+        assert_eq!(pick("Echo", "markdown", "teh cat", None), "xx");
+        assert_eq!(pick("en", "markdown", "teh cat", None), "en");
+        // The language a document already has is kept.
+        assert_eq!(pick("xx", "markdown", "teh cat", Some("en")), "en");
+        // Long enough to tell: detection decides, also when it finds no plugin language.
+        assert_eq!(
+            pick(
+                "xx",
+                "markdown",
+                "this is plainly some other text of more than ten words",
+                None
+            ),
+            "en"
+        );
+        // Source code stays English.
+        assert_eq!(pick("xx", "rust", "teh cat", None), "en");
 
         let _ = std::fs::remove_dir_all(dir);
     }

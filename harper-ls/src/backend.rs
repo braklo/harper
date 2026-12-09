@@ -393,6 +393,7 @@ impl Backend {
             max_file_length,
             exclude_patterns,
             configured_language,
+            fallback_language,
             plugin_dialect,
             plugin_dir,
         ) = {
@@ -405,6 +406,7 @@ impl Backend {
                 config.max_file_length,
                 config.exclude_patterns.clone(),
                 config.language.clone(),
+                config.fallback_language.clone(),
                 config.plugin_dialect.clone(),
                 config.plugin_dir.clone(),
             )
@@ -446,6 +448,7 @@ impl Backend {
         let language = choose_language(
             &self.plugins,
             &configured_language,
+            &fallback_language,
             detection_text.is_some() || effective_id.is_some_and(|id| plugin_format(id).is_some()),
             detection_text.as_deref().unwrap_or(text),
             doc_lock.get(uri).map(|d| d.language.clone()),

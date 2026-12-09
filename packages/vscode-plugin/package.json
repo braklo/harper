@@ -145,6 +145,12 @@
 					"default": "auto",
 					"description": "The language to check. `auto` (the default) uses an installed language plugin when the text is written in its language, and English otherwise. `en` is English; any other value names a language plugin `harper-<language>.wasm` in the plugin directory, by its id or a name it answers to (`harper-cli plugin list` shows them)."
 				},
+				"harper.fallbackLanguage": {
+					"scope": "resource",
+					"type": "string",
+					"default": "en",
+					"description": "With `harper.language` set to `auto`, the language of a document that is too short to tell its language (fewer than ten words) and has not been checked in another language yet: `en`, or a language plugin by its id or a name it answers to."
+				},
 				"harper.pluginDirectory": {
 					"scope": "machine",
 					"type": "string",
