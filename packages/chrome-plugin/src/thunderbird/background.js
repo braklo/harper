@@ -94,6 +94,131 @@ async function openOptionsInMainWindow() {
 		await browser.runtime.openOptionsPage();
 		return;
 	}
-	await browser.tabs.create({ windowId: win.id, url: browser.runtime.getURL(page) });
+	// A second click on Settings shows the settings tab that is already open.
+	const url = browser.runtime.getURL(page);
+	const [open] = await browser.tabs.query({ url });
+	if (open) {
+		await browser.tabs.update(open.id, { active: true });
+		await browser.windows.update(open.windowId, { focused: true });
+		return;
+	}
+	await browser.tabs.create({ windowId: win.id, url });
 	await browser.windows.update(win.id, { focused: true });
 }
+
+// The subject line. Compose scripts run only in the document of the message body, so the subject
+// field is out of Harper's reach there. While a compose window is open, read its subject every
+// SUBJECT_POLL_MS, lint it when it changes, show the number of findings on the compose window's
+// button and list them in its popup (popup.js), which can write a suggestion back.
+//
+// The linter answers runtime messages in the extension's own background script, and a page does not
+// receive its own runtime messages, so the requests go through a hidden extension page
+// (thunderbird-lint-relay.html) inside this one.
+const SUBJECT_POLL_MS = 2000;
+const subjects = new Map(); // compose tab id -> { subject, findings }
+let subjectTimer = null;
+let relay = null;
+
+function lintRelay() {
+	relay ??= new Promise((resolve, reject) => {
+		const frame = document.createElement('iframe');
+		frame.src = browser.runtime.getURL('thunderbird-lint-relay.html');
+		frame.addEventListener('load', () => resolve(frame.contentWindow), { once: true });
+		frame.addEventListener('error', reject, { once: true });
+		document.body.append(frame);
+	});
+	return relay;
+}
+
+async function lintSubject(subject) {
+	if (subject.trim() === '') return [];
+	const win = await lintRelay();
+	const response = await win.harperLintText(subject);
+	return globalThis.harperSubject.subjectFindings(response?.lints);
+}
+
+async function showSubjectFindings(tabId, findings) {
+	if (!browser.composeAction) return;
+	try {
+		if (findings.length === 0) {
+			// Back to the button of the main window (the active language, see mirrorActionToCompose).
+			await browser.composeAction.setBadgeText({ tabId, text: null });
+			await browser.composeAction.setBadgeBackgroundColor({ tabId, color: null });
+			await browser.composeAction.setTitle({ tabId, title: null });
+		} else {
+			const n = findings.length;
+			await browser.composeAction.setBadgeText({ tabId, text: String(n) });
+			await browser.composeAction.setBadgeBackgroundColor({ tabId, color: '#d04a02' });
+			await browser.composeAction.setTitle({
+				tabId,
+				title: `Harper: ${n} ${n === 1 ? 'issue' : 'issues'} in the subject`,
+			});
+		}
+	} catch (e) {
+		console.error('[harper] could not show the subject findings', e);
+	}
+}
+
+async function checkSubject(tabId, force = false) {
+	const { subject = '' } = await browser.compose.getComposeDetails(tabId);
+	const known = subjects.get(tabId);
+	if (!force && known?.subject === subject) return known;
+	const entry = { subject, findings: await lintSubject(subject) };
+	subjects.set(tabId, entry);
+	await showSubjectFindings(tabId, entry.findings);
+	return entry;
+}
+
+async function pollSubjects() {
+	subjectTimer = null;
+	const tabs = await browser.tabs.query({ type: 'messageCompose' });
+	for (const id of subjects.keys()) {
+		if (!tabs.some((t) => t.id === id)) subjects.delete(id);
+	}
+	if (tabs.length === 0) return;
+	for (const tab of tabs) {
+		await checkSubject(tab.id).catch((e) => console.error('[harper] subject check failed', e));
+	}
+	subjectTimer = setTimeout(pollSubjects, SUBJECT_POLL_MS);
+}
+
+function startSubjectPolling() {
+	if (subjectTimer === null) subjectTimer = setTimeout(pollSubjects, 0);
+}
+
+startSubjectPolling();
+browser.tabs.onCreated.addListener((tab) => {
+	if (tab.type === 'messageCompose') startSubjectPolling();
+});
+// A new language, dialect, dictionary or rule set: lint every subject again.
+const LINT_SETTINGS = /^(language|dialect|lintConfig|userDictionary|ignoredLints|isolateEnglish)/;
+browser.storage.onChanged.addListener((changes, area) => {
+	if (area !== 'local' || !Object.keys(changes).some((key) => LINT_SETTINGS.test(key))) return;
+	for (const entry of subjects.values()) entry.subject = null;
+});
+
+// The popup of a compose window asks for the subject's findings and applies a suggestion
+// through a port (see the Settings link above for why not a runtime message).
+browser.runtime.onConnect.addListener((port) => {
+	if (port.name !== 'thunderbirdSubject') return;
+	port.onMessage.addListener(async (msg) => {
+		try {
+			if (msg.kind === 'get') {
+				const entry = await checkSubject(msg.tabId);
+				port.postMessage({ kind: 'subject', ...entry });
+			} else if (msg.kind === 'apply') {
+				const { subject } = await browser.compose.getComposeDetails(msg.tabId);
+				// The subject changed since the popup read it: show the new findings instead.
+				if (subject === msg.subject) {
+					const fixed = globalThis.harperSubject.applySuggestion(subject, msg.span, msg.suggestion);
+					await browser.compose.setComposeDetails(msg.tabId, { subject: fixed });
+				}
+				const entry = await checkSubject(msg.tabId, true);
+				port.postMessage({ kind: 'subject', ...entry });
+			}
+		} catch (e) {
+			console.error('[harper] subject request failed', e);
+			port.postMessage({ kind: 'error' });
+		}
+	});
+});

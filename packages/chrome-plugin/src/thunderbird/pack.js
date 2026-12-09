@@ -51,7 +51,11 @@ if (process.env.THUNDERBIRD_VERSION_SUFFIX) {
 	manifest.version = `${manifest.version}.${process.env.THUNDERBIRD_VERSION_SUFFIX}`;
 }
 manifest.permissions = [...new Set([...(manifest.permissions ?? []), 'compose', 'scripting'])];
-manifest.background.scripts = ['thunderbird-background.js', ...manifest.background.scripts];
+manifest.background.scripts = [
+	'thunderbird-subject.js',
+	'thunderbird-background.js',
+	...manifest.background.scripts,
+];
 // Thunderbird opens the settings page only from `options_ui`; the Chrome-style `options_page`
 // of the Firefox build leaves runtime.openOptionsPage() (the popup's Settings link) doing nothing.
 if (manifest.options_page && !manifest.options_ui) {
@@ -80,6 +84,13 @@ fs.writeFileSync(
 		.readFileSync(path.join(here, 'background.js'), 'utf8')
 		.replaceAll('__HARPER_CONTENT_SCRIPT__', `/${contentScript}`),
 );
+fs.copyFileSync(path.join(here, 'subject.js'), path.join(stage, 'thunderbird-subject.js'));
+// The hidden page through which the background script lints the subject (see background.js).
+fs.copyFileSync(path.join(here, 'lint-relay.js'), path.join(stage, 'thunderbird-lint-relay.js'));
+fs.writeFileSync(
+	path.join(stage, 'thunderbird-lint-relay.html'),
+	'<!DOCTYPE html>\n<meta charset="utf-8">\n<script src="/thunderbird-lint-relay.js"></script>\n',
+);
 
 // Load popup.js before the popup's own module script (see popup.js).
 const popupPath = path.join(stage, manifest.action?.default_popup ?? 'popup.html');
@@ -87,7 +98,10 @@ const popupHtml = fs.readFileSync(popupPath, 'utf8');
 if (!popupHtml.includes('</head>')) fail(`no </head> in ${popupPath}`);
 fs.writeFileSync(
 	popupPath,
-	popupHtml.replace('</head>', '<script src="/thunderbird-popup.js"></script></head>'),
+	popupHtml.replace(
+		'</head>',
+		'<script src="/thunderbird-subject.js"></script><script src="/thunderbird-popup.js"></script></head>',
+	),
 );
 fs.copyFileSync(path.join(here, 'popup.js'), path.join(stage, 'thunderbird-popup.js'));
 
