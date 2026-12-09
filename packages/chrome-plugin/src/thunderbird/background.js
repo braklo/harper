@@ -5,13 +5,19 @@
 // The compose body is a designMode document, which the content script checks as it is: marking
 // it contenteditable would save the attribute with every draft.
 const files = ['__HARPER_CONTENT_SCRIPT__'];
+// The strip above the message body that shows what Harper found in the subject (subject-strip.js).
+const SUBJECT_STRIP = '/thunderbird-subject-strip.js';
 
 (async () => {
 	try {
 		if (browser.scripting?.compose) {
-			await browser.scripting.compose.registerScripts([{ id: 'harper-compose', js: files }]);
+			await browser.scripting.compose.registerScripts([
+				{ id: 'harper-compose', js: files },
+				{ id: 'harper-subject-strip', js: [SUBJECT_STRIP] },
+			]);
 		} else {
 			await browser.composeScripts.register({ js: files.map((file) => ({ file })) });
+			await browser.composeScripts.register({ js: [{ file: SUBJECT_STRIP }] });
 		}
 	} catch (e) {
 		console.error('[harper] compose script registration failed', e);
@@ -108,8 +114,9 @@ async function openOptionsInMainWindow() {
 
 // The subject line. Compose scripts run only in the document of the message body, so the subject
 // field is out of Harper's reach there. While a compose window is open, read its subject every
-// SUBJECT_POLL_MS, lint it when it changes, show the number of findings on the compose window's
-// button and list them in its popup (popup.js), which can write a suggestion back.
+// SUBJECT_POLL_MS, lint it when it changes and send the findings to the strip above the message body
+// (subject-strip.js), which lists them and can write a suggestion back. The compose window's button
+// keeps showing the language.
 //
 // The linter answers runtime messages in the extension's own background script, and a page does not
 // receive its own runtime messages, so the requests go through a hidden extension page
@@ -137,25 +144,12 @@ async function lintSubject(subject) {
 	return globalThis.harperSubject.subjectFindings(response?.lints);
 }
 
-async function showSubjectFindings(tabId, findings) {
-	if (!browser.composeAction) return;
-	try {
-		if (findings.length === 0) {
-			// Back to the button of the main window (the active language, see mirrorActionToCompose).
-			await browser.composeAction.setBadgeText({ tabId, text: null });
-			await browser.composeAction.setBadgeBackgroundColor({ tabId, color: null });
-			await browser.composeAction.setTitle({ tabId, title: null });
-		} else {
-			const n = findings.length;
-			await browser.composeAction.setBadgeText({ tabId, text: String(n) });
-			await browser.composeAction.setBadgeBackgroundColor({ tabId, color: '#d04a02' });
-			await browser.composeAction.setTitle({
-				tabId,
-				title: `Harper: ${n} ${n === 1 ? 'issue' : 'issues'} in the subject`,
-			});
-		}
-	} catch (e) {
-		console.error('[harper] could not show the subject findings', e);
+// Compose tab id -> ports of its strips (one per compose document).
+const strips = new Map();
+
+function showSubjectFindings(tabId, entry) {
+	for (const port of strips.get(tabId) ?? []) {
+		port.postMessage({ kind: 'subject', subject: entry.subject, findings: entry.findings });
 	}
 }
 
@@ -165,7 +159,7 @@ async function checkSubject(tabId, force = false) {
 	if (!force && known?.subject === subject) return known;
 	const entry = { subject, findings: await lintSubject(subject) };
 	subjects.set(tabId, entry);
-	await showSubjectFindings(tabId, entry.findings);
+	showSubjectFindings(tabId, entry);
 	return entry;
 }
 
@@ -197,28 +191,36 @@ browser.storage.onChanged.addListener((changes, area) => {
 	for (const entry of subjects.values()) entry.subject = null;
 });
 
-// The popup of a compose window asks for the subject's findings and applies a suggestion
-// through a port (see the Settings link above for why not a runtime message).
+// The strip in a compose window gets the subject's findings and applies a suggestion through a port
+// (see the Settings link above for why not a runtime message).
 browser.runtime.onConnect.addListener((port) => {
-	if (port.name !== 'thunderbirdSubject') return;
+	if (port.name !== 'thunderbirdSubjectStrip') return;
+	const tabId = port.sender?.tab?.id;
+	if (tabId === undefined) return;
+	if (!strips.has(tabId)) strips.set(tabId, new Set());
+	strips.get(tabId).add(port);
+	port.onDisconnect.addListener(() => {
+		strips.get(tabId)?.delete(port);
+		if (strips.get(tabId)?.size === 0) strips.delete(tabId);
+	});
+	startSubjectPolling();
+
 	port.onMessage.addListener(async (msg) => {
 		try {
 			if (msg.kind === 'get') {
-				const entry = await checkSubject(msg.tabId);
-				port.postMessage({ kind: 'subject', ...entry });
+				const entry = await checkSubject(tabId);
+				port.postMessage({ kind: 'subject', subject: entry.subject, findings: entry.findings });
 			} else if (msg.kind === 'apply') {
-				const { subject } = await browser.compose.getComposeDetails(msg.tabId);
-				// The subject changed since the popup read it: show the new findings instead.
+				const { subject } = await browser.compose.getComposeDetails(tabId);
+				// The subject changed since the strip got it: show the new findings instead.
 				if (subject === msg.subject) {
 					const fixed = globalThis.harperSubject.applySuggestion(subject, msg.span, msg.suggestion);
-					await browser.compose.setComposeDetails(msg.tabId, { subject: fixed });
+					await browser.compose.setComposeDetails(tabId, { subject: fixed });
 				}
-				const entry = await checkSubject(msg.tabId, true);
-				port.postMessage({ kind: 'subject', ...entry });
+				await checkSubject(tabId, true);
 			}
 		} catch (e) {
 			console.error('[harper] subject request failed', e);
-			port.postMessage({ kind: 'error' });
 		}
 	});
 });
