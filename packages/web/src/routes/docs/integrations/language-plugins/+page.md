@@ -105,6 +105,8 @@ harper-cli lint --plugin path/to/plugin.wasm notes.md   # with a plugin that is 
 harper-cli lint --language <language> --dialect <dialect> notes.md   # in one of the plugin's dialects
 ```
 
+`harper-cli words --language <language>` lists the words a plugin knows, as `harper-cli words` does for English, if the plugin can list them.
+
 ## Obsidian
 
 Put the plugin file, named `harper-<language>.wasm`, into the `languages` folder of Harper's plugin folder in your vault: `.obsidian/plugins/harper/languages/`.
@@ -137,6 +139,7 @@ const lints = await linter.lint(text);
 A plugin is a Rust crate compiled to `wasm32-unknown-unknown` that implements `LanguagePlugin` from the `harper-plugin-api` crate and calls `export_plugin!`.
 The plugin says which language it is (its id, a name, other names it answers to and its dialects), lints text and can tell how likely a text is to be in its language, which is what `auto` uses.
 It can also sort its rules into themes (`rule_groups`), so that the settings of the Chrome extension list them under headings like the English rules; without themes the rules are listed one after the other.
+And it can hand out the words it knows (`words`), page by page, for `harper-cli words`.
 [`harper-plugin-api/examples/echo.rs`](https://github.com/Automattic/harper/blob/master/harper-plugin-api/examples/echo.rs) is a complete, tiny plugin, and the projects in the [list of language plugins](./available-languages) are full ones.
 
 For `just language-install` to find it, publish the plugin as a GitHub release with exactly one asset named `harper-<language>.wasm`, ideally with `harper-<language>.wasm.sha256` (the output of `sha256sum`) next to it.

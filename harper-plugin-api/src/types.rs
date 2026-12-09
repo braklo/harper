@@ -160,6 +160,11 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         english_ratio: Option<f32>,
     },
+    /// See [`LanguagePlugin::words`](crate::LanguagePlugin::words).
+    Words {
+        offset: usize,
+        limit: usize,
+    },
 }
 
 /// The envelope returned by `harper_call`.

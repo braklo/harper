@@ -252,7 +252,36 @@ impl LoadedPlugin {
             english_ratio,
         })
     }
+
+    /// Calls `f` with every word the plugin knows, in the plugin's order, asking for
+    /// [`WORDS_PAGE`] of them at a time so that no call runs into the plugin's time or memory
+    /// limits. `Ok(false)` if the plugin cannot list its words: it says so, or it is older than
+    /// this request and does not know it.
+    pub fn for_each_word(&self, mut f: impl FnMut(String)) -> Result<bool> {
+        let mut offset = 0;
+        loop {
+            let page: Option<Vec<String>> = match self.send(&Request::Words {
+                offset,
+                limit: WORDS_PAGE,
+            }) {
+                Err(Error::Plugin(e)) if e.starts_with("invalid request") => return Ok(false),
+                other => other?,
+            };
+            let Some(page) = page else {
+                return Ok(false);
+            };
+            let len = page.len();
+            page.into_iter().for_each(&mut f);
+            offset += len;
+            if len < WORDS_PAGE {
+                return Ok(true);
+            }
+        }
+    }
 }
+
+/// How many words [`LoadedPlugin::for_each_word`] asks a plugin for at once.
+pub const WORDS_PAGE: usize = 20_000;
 
 fn instantiate(module: &Module) -> Result<(Guest, PluginInfo)> {
     let engine = module.engine();

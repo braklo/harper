@@ -118,6 +118,35 @@ fn rule_switches_are_sent_to_the_plugin() {
     assert!(stderr.contains("No rules are enabled"), "{stderr}");
 }
 
+/// `words --plugin` lists the plugin's words, all of them, across the pages the host asks for.
+#[test]
+fn lists_the_words_of_a_plugin() {
+    let Some(wasm) = build_echo() else { return };
+    let out = cli(&["words", "--plugin", wasm.to_str().unwrap()]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let words: Vec<&str> = stdout.lines().collect();
+    assert_eq!(words.len(), 45_000);
+    assert_eq!(words[0], "\"w0\"");
+    assert_eq!(words[44_999], "\"w44999\"");
+
+    assert!(!cli(&["words", "--language", "auto"]).status.success());
+    assert!(!cli(&["words", "--language", "Klingon"]).status.success());
+    // Without a plugin, Harper's own English dictionary as before.
+    let out = cli(&["words"]);
+    assert!(out.status.success());
+    assert!(
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .any(|w| w == "\"house\"")
+    );
+}
+
 #[test]
 fn unknown_language_is_an_error() {
     let out = cli(&["lint", "--language", "zz", "hello"]);

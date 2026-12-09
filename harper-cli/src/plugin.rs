@@ -224,6 +224,21 @@ mod imp {
                 .map(|(p, _)| p)
         }
 
+        /// Calls `f` with every word in the plugin's dictionary. An error if the plugin cannot
+        /// list its words.
+        pub fn for_each_word(&self, f: impl FnMut(String)) -> Result<()> {
+            if !self.plugin.for_each_word(f)? {
+                bail!(
+                    "the `{}` plugin ({} {}) cannot list its words; it may be older than this \
+                     harper-cli",
+                    self.id(),
+                    self.plugin.info().name,
+                    self.plugin.info().plugin_version
+                );
+            }
+            Ok(())
+        }
+
         pub fn set_user_words(&self, words: Vec<String>) -> Result<()> {
             *self.user_words.lock().unwrap_or_else(|e| e.into_inner()) = words;
             Ok(())
@@ -443,6 +458,10 @@ mod stub {
         }
 
         pub fn set_user_words(&self, _words: Vec<String>) -> Result<()> {
+            Ok(())
+        }
+
+        pub fn for_each_word(&self, _f: impl FnMut(String)) -> Result<()> {
             Ok(())
         }
 

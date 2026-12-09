@@ -28,6 +28,9 @@ fn handle<P: LanguagePlugin>(slot: &mut Option<P>, req: Request) -> Value {
         }
         Request::RuleGroups => json!({ "ok": P::rule_groups() }),
         Request::DefaultConfig => json!({ "ok": slot.get_or_insert_with(P::new).default_config() }),
+        Request::Words { offset, limit } => {
+            json!({ "ok": slot.get_or_insert_with(P::new).words(offset, limit) })
+        }
     }
 }
 
@@ -113,6 +116,24 @@ mod tests {
         let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(v["ok"], serde_json::json!([]));
         assert_eq!(CREATED.with(|c| c.get()), 0);
+    }
+
+    /// A plugin that does not list its words answers `null`; a plugin from before `words`
+    /// existed does not know the method and answers with an `invalid request` error. Hosts take
+    /// both to mean that the plugin cannot list its words.
+    #[test]
+    fn words_are_null_by_default_and_unknown_to_older_plugins() {
+        let mut slot: Option<Counting> = None;
+        let out = dispatch(
+            &mut slot,
+            br#"{"method":"words","params":{"offset":0,"limit":10}}"#,
+        );
+        let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(v["ok"], serde_json::Value::Null);
+
+        let out = dispatch(&mut slot, br#"{"method":"no_such_method"}"#);
+        let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert!(v["err"].as_str().unwrap().starts_with("invalid request"));
     }
 
     #[test]

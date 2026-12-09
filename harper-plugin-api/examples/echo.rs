@@ -10,6 +10,8 @@ use harper_plugin_api::{
 
 struct Echo;
 
+const ECHO_WORDS: usize = 45_000;
+
 impl LanguagePlugin for Echo {
     fn info() -> PluginInfo {
         PluginInfo {
@@ -86,6 +88,16 @@ impl LanguagePlugin for Echo {
             description: "Slips of the keyboard.".into(),
             rules: vec!["Teh".into()],
         }]
+    }
+
+    /// Echo's "dictionary" is the words `w0` to `w44999` in that order: enough for a host to have
+    /// to ask for more than one page.
+    fn words(&mut self, offset: usize, limit: usize) -> Option<Vec<String>> {
+        Some(
+            (offset..(offset + limit).min(ECHO_WORDS))
+                .map(|i| format!("w{i}"))
+                .collect(),
+        )
     }
 
     /// Echo "recognizes" any text that has the word "teh" in it, so that tests can exercise detection.

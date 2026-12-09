@@ -3,7 +3,7 @@
 use std::{
     collections::BTreeMap,
     fs::{self, File},
-    io::{self, BufReader},
+    io::{self, BufReader, Write},
     path::PathBuf,
     process,
 };
@@ -152,8 +152,18 @@ enum Args {
         #[arg(num_args = 1..)]
         lines: Vec<String>,
     },
-    /// Emit a decompressed, line-separated list of the words in Harper's dictionary.
-    Words,
+    /// Emit a decompressed, line-separated list of the words in Harper's dictionary, or in the
+    /// dictionary of a language plugin.
+    Words {
+        /// List the words of the plugin `harper-<LANGUAGE>.wasm` from the plugin directory, or of
+        /// the plugin that answers to LANGUAGE (see `harper-cli plugin list`). The default, `en`,
+        /// is Harper's built-in English dictionary.
+        #[arg(long, value_name = "LANGUAGE")]
+        language: Option<String>,
+        /// Path to a language plugin (`.wasm`) whose words to list.
+        #[arg(long, value_name = "PLUGIN", value_hint = ValueHint::FilePath)]
+        plugin: Option<PathBuf>,
+    },
     /// Summarize a lint record
     SummarizeLintRecord {
         #[arg(value_hint = ValueHint::FilePath)]
@@ -487,7 +497,27 @@ fn main() -> anyhow::Result<()> {
 
             Ok(())
         }
-        Args::Words => {
+        Args::Words { language, plugin } => {
+            if language.as_deref() == Some("auto") {
+                anyhow::bail!(
+                    "`words` lists one language: give `--language` a language, not `auto`"
+                );
+            }
+            if let Some(plugin) =
+                plugin::PluginLinter::load(language.as_deref(), plugin.as_deref())?
+            {
+                let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+                let mut result = Ok(());
+                plugin.for_each_word(|word| {
+                    if result.is_ok() {
+                        result = writeln!(out, "{word:?}");
+                    }
+                })?;
+                result?;
+                out.flush()?;
+                return Ok(());
+            }
+
             let mut word_str = String::new();
 
             for word in curated_dictionary.words_iter() {

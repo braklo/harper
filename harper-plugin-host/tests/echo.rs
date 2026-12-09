@@ -70,6 +70,17 @@ fn info_and_lint() {
 }
 
 #[test]
+fn lists_all_words_page_by_page() {
+    let Some(path) = echo() else { return };
+    let plugin = PluginHost::new().unwrap().load_file(&path).unwrap();
+    let mut words = Vec::new();
+    assert!(plugin.for_each_word(|w| words.push(w)).unwrap());
+    assert_eq!(words.len(), 45_000);
+    assert_eq!(words.first().map(String::as_str), Some("w0"));
+    assert_eq!(words.last().map(String::as_str), Some("w44999"));
+}
+
+#[test]
 fn converts_to_core_lints() {
     let Some(path) = echo() else { return };
     let plugin = PluginHost::new().unwrap().load_file(&path).unwrap();

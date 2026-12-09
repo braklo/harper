@@ -44,6 +44,14 @@ pub trait LanguagePlugin: Sized + 'static {
     fn detect(_text: &str, _english_ratio: Option<f32>) -> Option<f32> {
         None
     }
+    /// The words the plugin knows, for listing them (`harper-cli words --language`): at most
+    /// `limit` of them, starting at the `offset`-th, always in the same order, and fewer than
+    /// `limit` once the list ends. Optional: `None`, the default, says that the plugin cannot
+    /// list its words. Hosts ask page by page, so that no single call has to hold or send the
+    /// whole list.
+    fn words(&mut self, _offset: usize, _limit: usize) -> Option<Vec<String>> {
+        None
+    }
 }
 
 /// Generates the exports a host expects (`harper_plugin_abi_version`, `harper_alloc`,
