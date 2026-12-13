@@ -1,6 +1,6 @@
-// Helpers for checking the subject of a message being written, shared by the Thunderbird background
-// script and popup (see background.js and popup.js). A plain script without imports, so that both
-// can load it and a test can run it without a build.
+// Helpers for checking the subject of a message being written, used by the Thunderbird background
+// script (see background.js). A plain script without imports, so that it loads before the extension's
+// own background and a test can run it without a build.
 (() => {
 	// harper-wasm's SuggestionKind.
 	const REPLACE = 0;

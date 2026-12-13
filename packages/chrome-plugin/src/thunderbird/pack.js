@@ -85,6 +85,11 @@ fs.writeFileSync(
 		.replaceAll('__HARPER_CONTENT_SCRIPT__', `/${contentScript}`),
 );
 fs.copyFileSync(path.join(here, 'subject.js'), path.join(stage, 'thunderbird-subject.js'));
+// The strip above the message body that lists the subject's findings (see subject-strip.js).
+fs.copyFileSync(
+	path.join(here, 'subject-strip.js'),
+	path.join(stage, 'thunderbird-subject-strip.js'),
+);
 // The hidden page through which the background script lints the subject (see background.js).
 fs.copyFileSync(path.join(here, 'lint-relay.js'), path.join(stage, 'thunderbird-lint-relay.js'));
 fs.writeFileSync(
@@ -98,10 +103,7 @@ const popupHtml = fs.readFileSync(popupPath, 'utf8');
 if (!popupHtml.includes('</head>')) fail(`no </head> in ${popupPath}`);
 fs.writeFileSync(
 	popupPath,
-	popupHtml.replace(
-		'</head>',
-		'<script src="/thunderbird-subject.js"></script><script src="/thunderbird-popup.js"></script></head>',
-	),
+	popupHtml.replace('</head>', '<script src="/thunderbird-popup.js"></script></head>'),
 );
 fs.copyFileSync(path.join(here, 'popup.js'), path.join(stage, 'thunderbird-popup.js'));
 
