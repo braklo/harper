@@ -43,9 +43,16 @@ export default class ProtocolClient {
 		const key = this.cacheKey(text, domain, options);
 		let p = this.lintCache.get(key);
 		if (!p) {
-			p = chrome.runtime
-				.sendMessage({ kind: 'lint', text, domain, options })
-				.then((r) => r.lints as UnpackedLintGroups);
+			p = chrome.runtime.sendMessage({ kind: 'lint', text, domain, options }).then((r) => {
+				// The background leaves the checked text out of each lint (see `handleLint`).
+				const groups = r.lints as UnpackedLintGroups;
+				for (const lints of Object.values(groups)) {
+					for (const lint of lints) {
+						lint.source = text;
+					}
+				}
+				return groups;
+			});
 			this.lintCache.set(key, p);
 		}
 		return p;

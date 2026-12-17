@@ -377,6 +377,22 @@ for (const [linterName, Linter] of Object.entries(linters)) {
 		await linter.dispose();
 	});
 
+	test(`${linterName} gives a lint the same context hash whatever was hashed before`, async () => {
+		const linter = new Linter({ binary });
+		const source = 'This is an test.';
+		const other = 'Here is an other test with an mistake.';
+
+		const [lint] = await linter.lint(source);
+		const [otherLint] = await linter.lint(other);
+
+		const first = await linter.contextHash(source, lint);
+		await linter.contextHash(other, otherLint);
+		await linter.contextHash(source.toUpperCase(), lint);
+
+		expect(await linter.contextHash(source, lint)).toBe(first);
+		await linter.dispose();
+	});
+
 	test(`${linterName} can ignore lints`, async () => {
 		const linter = new Linter({ binary });
 		const source = 'This is an test.';
