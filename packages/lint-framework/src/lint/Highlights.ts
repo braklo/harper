@@ -1,6 +1,7 @@
 import type { VNode } from 'virtual-dom';
 import h from 'virtual-dom/h';
 import type { LintBox } from './Box';
+import { adoptedSheets, constructedSheet, setAdoptedSheets } from './cspStyles';
 import { nonEditableAncestor } from './domUtils';
 import {
 	getCMRoot,
@@ -33,36 +34,35 @@ import type { UnpackedLint } from './unpackLint';
 export default class Highlights {
 	renderBoxes: Map<SourceElement, RenderBox>;
 	highlights: Map<LintKind, Highlight> | null;
-	/** The `<style>` elements this instance inserted for each highlight, by element id. */
-	private highlightStyles: Map<string, HTMLStyleElement> = new Map();
 
 	constructor() {
 		this.renderBoxes = new Map();
 		this.highlights = supportsCustomHighlights() ? new Map() : null;
 	}
 
-	/** Used for CSS highlight API */
+	/**
+	 * Used for CSS highlight API. The rule goes into a stylesheet adopted by the document rather
+	 * than a `<style>` element: an editable document (a designMode e-mail editor) is serialized as
+	 * a whole, `<head>` included, and adopted stylesheets are not part of it.
+	 */
 	private insertHighlightStyle(tag: string, lint: UnpackedLint) {
 		const color = lintKindColor(lint.lint_kind);
 		const textDecor = `underline ${color} solid 2px`;
 		const backgroundColor = `${color}22`;
 
-		const styleId = `harper-highlight-style-${lint.lint_kind}`;
-		// Check for our own element rather than the id: edited content can carry an element with the
-		// same id (e.g. a reply quoting a message that was sent with Harper's markup), which would
-		// otherwise leave the highlight without any style.
-		if (this.highlightStyles.get(styleId)?.isConnected) return;
-
-		const style = document.createElement('style');
-		style.id = styleId;
-		style.textContent = `
+		const sheet = constructedSheet(`
       ::highlight(${tag}) {
         text-decoration: ${textDecor};
         background-color: ${backgroundColor};
       }
-    `;
-		document.head.appendChild(style);
-		this.highlightStyles.set(styleId, style);
+    `);
+		if (sheet == null) return;
+
+		// Check every time: a page may replace the document's adopted stylesheets.
+		const current = adoptedSheets(document);
+		if (!current.includes(sheet)) {
+			setAdoptedSheets(document, [...current, sheet]);
+		}
 	}
 
 	public renderLintBoxes(boxes: LintBox[]) {
