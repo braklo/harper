@@ -1,10 +1,12 @@
 import '@webcomponents/custom-elements';
 import {
 	getClosestBlockAncestor,
+	isSkippedContent,
 	isVisible,
 	LintFramework,
 	leafNodes,
 	type UnpackedLint,
+	unlockSkippedBlock,
 } from 'lint-framework';
 import isSubstack from '../isSubstack';
 import isWordPress from '../isWordPress';
@@ -283,7 +285,8 @@ function scan() {
 			if (
 				!(leafElement instanceof HTMLElement) ||
 				!leafElement.isContentEditable ||
-				leafElement.closest('[disabled],[readonly]') != null
+				leafElement.closest('[disabled],[readonly]') != null ||
+				isSkippedContent(leaf)
 			) {
 				continue;
 			}
@@ -320,6 +323,28 @@ new MutationObserver(scan).observe(document.body, {
 	childList: true,
 	subtree: true,
 });
+
+// Quoted text is skipped (see `isSkippedContent`), but once the user edits a quoted block, check it.
+document.addEventListener(
+	'input',
+	() => {
+		const anchor = document.getSelection()?.anchorNode;
+		if (anchor == null || !isSkippedContent(anchor)) {
+			return;
+		}
+
+		// A designMode document (Thunderbird's compose window) is editable without the attribute.
+		const host =
+			(anchor instanceof Element ? anchor : anchor.parentElement)?.closest('[contenteditable]') ??
+			(document.designMode === 'on' ? document.body : null);
+		const block = host != null ? getClosestBlockAncestor(anchor, host) : null;
+		if (block != null) {
+			unlockSkippedBlock(block);
+			scan();
+		}
+	},
+	{ capture: true },
+);
 
 document.addEventListener(
 	'focusin',
