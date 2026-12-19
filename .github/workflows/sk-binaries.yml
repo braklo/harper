@@ -1,12 +1,10 @@
-# Unofficial Harper SK build: harper-ls and harper-cli for Linux, Windows and macOS.
+# Unofficial Harper SK build: harper-ls and harper-cli for Linux and Windows.
 # Builds the source of a release tag (default build/v3.3.0-sk.1), not this branch.
-# Runs on a push to ci/sk-binaries or by hand. Publishes nothing: the result is the
+# Runs only by hand (one run per released tag, to spare Actions minutes). Publishes nothing: the result is the
 # run's artifacts (archive, .sha256, BUILD_INFO per target). Based on binaries.yml.
 name: SK binaries
 
 on:
-  push:
-    branches: ["ci/sk-binaries"]
   workflow_dispatch:
     inputs:
       tag:
@@ -29,8 +27,6 @@ jobs:
         project: [harper-ls, harper-cli]
         platform:
           - { os: windows-latest, target: x86_64-pc-windows-msvc, exe: ".exe", ext: zip }
-          - { os: macOS-latest, target: x86_64-apple-darwin, exe: "", ext: tar.gz }
-          - { os: macOS-latest, target: aarch64-apple-darwin, exe: "", ext: tar.gz }
           - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, exe: "", ext: tar.gz }
           - { os: ubuntu-latest, target: aarch64-unknown-linux-gnu, exe: "", ext: tar.gz }
           - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, exe: "", ext: tar.gz }
