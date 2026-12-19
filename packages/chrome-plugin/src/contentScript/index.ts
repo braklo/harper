@@ -264,6 +264,12 @@ function scan() {
 		const seenBlockContainers = new Set<Element>();
 
 		for (const leaf of leafs) {
+			// Whitespace between blocks, or a <br> between them, would make the editable root itself
+			// a target, and every lint in its blocks would then be found and drawn twice.
+			if (!leaf.textContent?.trim()) {
+				continue;
+			}
+
 			// Use `isContentEditable` rather than `closest('[contenteditable="false"]')`: editors
 			// such as the non-iframed block editor put editable blocks inside a non-editable wrapper.
 			const leafElement = leaf instanceof Element ? leaf : leaf.parentElement;
