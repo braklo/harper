@@ -2,7 +2,7 @@ import type { LintOptions } from 'harper.js';
 import { closestBox, type IgnorableLintBox } from './Box';
 import { isGoogleDocsTarget } from './computeLintBoxes/googleDocsUtilities';
 import computeLintBoxes from './computeLintBoxes/index';
-import { isHeading, isVisible } from './domUtils';
+import { isHeading, isVisible, maskedTextParts } from './domUtils';
 import { getCaretPosition, getCMRoot } from './editorUtils';
 import { getGoogleDocsLintWindows, MAX_LINT_TEXT_LENGTH } from './googleDocsLintWindows';
 import Highlights from './Highlights';
@@ -210,19 +210,23 @@ export default class LintFramework {
 					}
 
 					const targetIdentity = this.targets.get(target)!;
-					const { text, isCM, newLineIndices } = this.getTargetText(target);
+					const { text: fullText, isCM, newLineIndices } = this.getTargetText(target);
 
-					if (!text) {
+					if (!fullText) {
 						return { target: null as HTMLElement | null, lints: {} };
 					}
 
+					let text = fullText;
+
 					const language = getTargetLanguage(target);
-					if (text.length > MAX_LINT_TEXT_LENGTH) {
-						const windows =
-							target instanceof HTMLElement ? getGoogleDocsLintWindows(target, text) : [];
-						if (windows.length === 0) {
-							return { target: null as HTMLElement | null, lints: {} };
-						}
+					const windows =
+						text.length > MAX_LINT_TEXT_LENGTH && target instanceof HTMLElement
+							? getGoogleDocsLintWindows(target, text)
+							: [];
+					// Outside Google Docs, check the beginning of a text over the limit.
+					if (windows.length === 0) {
+						text = truncateForLint(text);
+					} else {
 						const lintsBySource: UnpackedLintGroups = {};
 						for (const span of windows) {
 							const windowText = text.slice(span.start, span.end);
@@ -420,11 +424,10 @@ export default class LintFramework {
 			// The mirror already contains logical whitespace. innerText inserts line breaks
 			// between its positioned spans, splitting sentences at formatting boundaries.
 			text = target.textContent;
+		} else if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) {
+			text = target.value;
 		} else {
-			text =
-				target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement
-					? target.value
-					: (target as HTMLElement).innerText;
+			text = leafText(target as HTMLElement);
 		}
 
 		const newLineIndices: number[] = [];
@@ -498,6 +501,33 @@ export default class LintFramework {
 			this.lastBoxes = boxes;
 		});
 	}
+}
+
+/**
+ * Cut text longer than `MAX_LINT_TEXT_LENGTH` at the last line break or space before the limit, so the
+ * beginning of a long target is still checked and no word is cut in half.
+ */
+function truncateForLint(text: string): string {
+	if (text.length <= MAX_LINT_TEXT_LENGTH) {
+		return text;
+	}
+
+	const head = text.slice(0, MAX_LINT_TEXT_LENGTH);
+	const cut = Math.max(head.lastIndexOf('\n'), head.lastIndexOf(' '));
+	return cut > 0 ? head.slice(0, cut) : head;
+}
+
+/**
+ * The text of a target built from its leaf nodes (see `maskedTextParts`), with the text of
+ * descendants that must not be checked (`SKIPPED_CONTENT_SELECTOR`: quoted text and signatures in
+ * e-mail editors, non-editable widgets) blanked out. `getRangeForTextSpan` maps lint spans back
+ * through the same parts. `innerText` would collapse whitespace that the DOM still holds, such as
+ * the indentation of a saved e-mail draft, and shift every highlight after it.
+ */
+function leafText(target: HTMLElement): string {
+	return maskedTextParts(target)
+		.map((part) => part.text)
+		.join('');
 }
 
 /**
