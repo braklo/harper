@@ -15,9 +15,11 @@ pub struct DocumentState {
     pub linter: LintGroup,
     /// Set when the document is in a plugin language; it then replaces `linter`.
     pub plugin: Option<PluginLinter>,
-    /// `en`, or the id of the language plugin that checks this document.
-    pub language: String,
-    pub language_id: Option<String>,
+    /// `en`, or the id of the language plugin that checks this document. `None` until the
+    /// document's first update, so that the language of a new document is not taken as chosen.
+    pub language: Option<String>,
+    pub language_id: String,
+    pub session: Lrc<()>,
     pub ignored_lints: IgnoredLints,
     pub uri: Uri,
 }
@@ -122,8 +124,9 @@ impl Default for DocumentState {
             dict: Default::default(),
             linter: Default::default(),
             plugin: None,
-            language: "en".to_owned(),
+            language: None,
             language_id: Default::default(),
+            session: Default::default(),
             ignored_lints: Default::default(),
             uri: "https://example.net".parse().unwrap(),
         }
