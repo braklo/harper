@@ -3,6 +3,7 @@
 #[cfg(feature = "bench")]
 mod bench;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::convert::Into;
 use std::io::Cursor;
@@ -54,7 +55,7 @@ make_serialize_fns_for!(Lint);
 make_serialize_fns_for!(Span);
 
 #[wasm_bindgen]
-#[derive(Serialize, Deserialize, Debug, Copy, Clone)]
+#[derive(Serialize, Deserialize, Debug, Copy, Clone, PartialEq, Eq)]
 pub enum Language {
     Plain,
     Markdown,
@@ -119,6 +120,17 @@ pub struct Linter {
     ignored_lints: IgnoredLints,
     dialect: Dialect,
     stats: Stats,
+    /// The document [`Self::context_hash`] parsed last. Callers ask for the hash of every lint
+    /// of a text in turn, and parsing the whole text again for each one made that quadratic
+    /// (a long text with thousands of lints took minutes).
+    context_document: RefCell<Option<ContextDocument>>,
+}
+
+struct ContextDocument {
+    source_text: String,
+    language: Language,
+    dictionary: Arc<MergedDictionary>,
+    document: Document,
 }
 
 #[derive(Serialize)]
@@ -144,6 +156,7 @@ impl Linter {
             ignored_lints: IgnoredLints::default(),
             dialect,
             stats: Stats::default(),
+            context_document: RefCell::new(None),
         }
     }
 
@@ -302,15 +315,31 @@ impl Linter {
 
     /// Compute the context hash of a given lint.
     pub fn context_hash(&self, source_text: String, lint: &Lint) -> u64 {
-        let source: Vec<_> = source_text.chars().collect();
+        let mut cached = self.context_document.borrow_mut();
 
-        let document = Document::new_from_chars(
-            source.into(),
-            &lint.language.create_parser(),
-            &self.dictionary,
-        );
+        let reusable = cached.as_ref().is_some_and(|c| {
+            c.language == lint.language
+                && Arc::ptr_eq(&c.dictionary, &self.dictionary)
+                && c.source_text == source_text
+        });
 
-        let ctx = LintContext::from_lint(&lint.inner, &document);
+        if !reusable {
+            let source: Vec<_> = source_text.chars().collect();
+            let document = Document::new_from_chars(
+                source.into(),
+                &lint.language.create_parser(),
+                &self.dictionary,
+            );
+            *cached = Some(ContextDocument {
+                source_text,
+                language: lint.language,
+                dictionary: self.dictionary.clone(),
+                document,
+            });
+        }
+
+        let document = &cached.as_ref().unwrap().document;
+        let ctx = LintContext::from_lint(&lint.inner, document);
         ctx.default_hash()
     }
 
