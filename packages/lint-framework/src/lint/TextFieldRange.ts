@@ -140,24 +140,41 @@ export default class TextFieldRange {
 		const scrollLeft = window.scrollX || document.documentElement.scrollLeft;
 
 		// The copied styles are in the field's own CSS pixels, while its bounding rect is on
-		// screen. When an ancestor zooms or scales the field (CSS `zoom`, `transform`, `scale`),
-		// lay the mirror out at the field's own size and scale it to match what is on screen.
-		const width = field.offsetWidth || fieldRect.width;
-		const height = field.offsetHeight || fieldRect.height;
-		const scaleX = width > 0 ? fieldRect.width / width : 1;
-		const scaleY = height > 0 ? fieldRect.height / height : 1;
-		const scaled = Math.abs(scaleX - 1) > 0.001 || Math.abs(scaleY - 1) > 0.001;
+		// screen. Give the mirror the same effective CSS `zoom` as the field, so the browser lays
+		// out its text at the same font size. Glyph widths and borders are rounded to device
+		// pixels, so scaling text laid out at another size with a `transform` makes it slightly
+		// wider or narrower, and lines can even wrap at a different word.
+		const zoom = field.currentCSSZoom || 1;
+		mirror.style.zoom = `${zoom / (document.body.currentCSSZoom || 1)}`;
+
+		// Whatever `transform` or `scale` on an ancestor adds does not change the layout, so lay
+		// the mirror out at the field's own size and scale it to match what is on screen. The
+		// offset sizes are rounded to whole pixels, so a smaller difference is not a scale.
+		let width = fieldRect.width / zoom;
+		let height = fieldRect.height / zoom;
+		const scaled =
+			field.offsetWidth > 0 &&
+			field.offsetHeight > 0 &&
+			(Math.abs(width - field.offsetWidth) > 1 || Math.abs(height - field.offsetHeight) > 1);
+		let scaleX = 1;
+		let scaleY = 1;
+		if (scaled) {
+			scaleX = width / field.offsetWidth;
+			scaleY = height / field.offsetHeight;
+			width = field.offsetWidth;
+			height = field.offsetHeight;
+		}
 
 		Object.assign(mirror.style, {
-			top: `${fieldRect.top + scrollTop}px`,
-			left: `${fieldRect.left + scrollLeft}px`,
-			width: `${scaled ? width : fieldRect.width}px`,
-			height: `${scaled ? height : fieldRect.height}px`,
+			top: `${(fieldRect.top + scrollTop) / zoom}px`,
+			left: `${(fieldRect.left + scrollLeft) / zoom}px`,
+			width: `${width}px`,
+			height: `${height}px`,
 			transform: scaled ? `scale(${scaleX}, ${scaleY})` : '',
 			transformOrigin: scaled ? '0 0' : '',
 		});
 
-		return { scaleX, scaleY };
+		return { scaleX: scaleX * zoom, scaleY: scaleY * zoom };
 	}
 
 	/**

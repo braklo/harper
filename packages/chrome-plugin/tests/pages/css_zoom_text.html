@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <style>
+      /* `.copy` is laid out like the textarea before it, to measure where its text is. */
+      textarea, .copy { display: block; box-sizing: border-box; width: 600px; height: 60px; margin: 0;
+        border: 1px solid gray; padding: 3px; font-family: sans-serif; line-height: 20px;
+        white-space: pre-wrap; overflow-wrap: break-word; overflow: auto; resize: none; }
+      .copy { visibility: hidden; }
+    </style>
+  </head>
+  <body>
+    <div style="zoom: 1.2">
+      <textarea style="font-size: 11px"></textarea><div class="copy" style="font-size: 11px"></div>
+      <textarea style="font-size: 13px"></textarea><div class="copy" style="font-size: 13px"></div>
+      <textarea style="font-size: 14px"></textarea><div class="copy" style="font-size: 14px"></div>
+      <textarea style="font-size: 15px"></textarea><div class="copy" style="font-size: 15px"></div>
+    </div>
+  </body>
+</html>
