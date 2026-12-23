@@ -150,6 +150,35 @@ export function leafNodes(node: Node): Node[] {
 	return out;
 }
 
+/** Elements whose text `maskedTextParts` leaves out, with everything inside them. */
+const MASKED_SELECTOR = `${SKIPPED_CONTENT_SELECTOR},style,script,title`;
+
+/**
+ * The leaves of `target` like `leafNodes`, but a masked element inside it (a quoted message, for
+ * example) is returned as a single leaf, so its content is not walked.
+ */
+function unmaskedLeafNodes(target: Node): Node[] {
+	const out: Node[] = [];
+
+	const visit = (node: Node) => {
+		if (!node.hasChildNodes() || (node !== target && isMaskedElement(node))) {
+			out.push(node);
+			return;
+		}
+
+		for (let child = node.firstChild; child != null; child = child.nextSibling) {
+			visit(child);
+		}
+	};
+	visit(target);
+
+	return out;
+}
+
+function isMaskedElement(node: Node): node is Element {
+	return node instanceof Element && node.matches(MASKED_SELECTOR);
+}
+
 /** Whether a target contains descendants that must not be checked (`SKIPPED_CONTENT_SELECTOR`). */
 export function hasSkippedContent(target: Element): boolean {
 	return target.querySelector(SKIPPED_CONTENT_SELECTOR) != null;
@@ -198,13 +227,17 @@ function blockOf(node: Node, root: Element): Node {
 	return root;
 }
 
+/** A piece of a target's text and the leaf node it comes from (`null` for text not in the DOM). */
+export type TextPart = { node: Node | null; text: string };
+
 /**
  * The text of a target that contains skipped content, split into parts: each leaf node with the
  * text it contributes, and a line break (`node: null`) between consecutive leaves in different
  * blocks that nothing else separates, such as a list item followed by a paragraph.
  *
- * Skipped text is left out: a run of skipped leaves contributes a single line break, so a long
- * quoted message does not count against the length limit for linting. Comments contribute
+ * Skipped text is left out: a skipped element contributes a line break at most, and one more when
+ * it holds a `<br>`, so a long quoted message does not count against the length limit for linting.
+ * Its content is not walked either, as this runs on every key press. Comments contribute
  * nothing. Every other leaf keeps its length, and `getRangeForTextSpan` walks the same parts with
  * these lengths to map offsets back to the DOM.
  *
@@ -212,17 +245,20 @@ function blockOf(node: Node, root: Element): Node {
  * not checked. Raw leaf text keeps the source indentation that `innerText` would collapse, so
  * whitespace at the start of a line becomes blank lines.
  */
-export function maskedTextParts(target: Element): { node: Node | null; text: string }[] {
-	const parts: { node: Node | null; text: string }[] = [];
+export function maskedTextParts(target: Element): TextPart[] {
+	const parts: TextPart[] = [];
 	let lastChar = '\n';
 	let lastBlock: Node | null = null;
 
-	for (const leaf of leafNodes(target)) {
+	for (const leaf of unmaskedLeafNodes(target)) {
 		if (isIgnoredLeaf(leaf)) {
 			continue;
 		}
 
-		const block = blockOf(leaf, target);
+		// Unlocked blocks inside skipped content are added as targets of their own, so they stay
+		// left out here to avoid checking them twice.
+		const masked = leaf !== target && isMaskedElement(leaf);
+		const block = masked && BLOCK_TAGS.has(leaf.tagName) ? leaf : blockOf(leaf, target);
 
 		if (lastBlock != null && block !== lastBlock && lastChar !== '\n') {
 			parts.push({ node: null, text: '\n' });
@@ -232,25 +268,21 @@ export function maskedTextParts(target: Element): { node: Node | null; text: str
 
 		let text: string;
 
-		if (leaf.nodeName === 'BR') {
+		if (masked) {
+			text = lastChar !== '\n' && leaf.textContent ? '\n' : '';
+			if (leaf.querySelector('br') != null) {
+				text += '\n';
+			}
+		} else if (leaf.nodeName === 'BR') {
 			text = '\n';
 		} else {
-			const content = leaf.textContent ?? '';
-			// Unlocked blocks inside skipped content are added as targets of their own, so they
-			// stay blanked out here to avoid checking them twice.
-			const skipped = leaf.parentElement?.closest(`${SKIPPED_CONTENT_SELECTOR},style,script,title`);
-
-			// A target inside skipped content (a quoted block the user unlocked) is not masked from itself.
-			if (skipped != null && skipped !== target && target.contains(skipped)) {
-				text = content.length > 0 && lastChar !== '\n' ? '\n' : '';
-			} else if (lastChar === '\n') {
-				text = content.replace(/^\s+/, (run) => '\n'.repeat(run.length));
-			} else {
-				text = content;
+			text = leaf.textContent ?? '';
+			if (lastChar === '\n') {
+				text = text.replace(/^\s+/, (run) => '\n'.repeat(run.length));
 			}
 		}
 
-		parts.push({ node: leaf, text });
+		parts.push({ node: masked ? null : leaf, text });
 		if (text.length > 0) {
 			lastChar = text[text.length - 1];
 		}
@@ -265,37 +297,41 @@ export function maskedTextParts(target: Element): { node: Node | null; text: str
  * CodeMirror spans already exclude line breaks, so its placeholder `<br>` elements count as zero.
  * @param target
  * @param span
+ * @param parts The current `maskedTextParts` of the target, when the caller already has them. Mapping
+ * many spans without them walks the whole target once per span.
  */
-export function getRangeForTextSpan(target: Element, span: Span): Range | null {
+export function getRangeForTextSpan(
+	target: Element,
+	span: Span,
+	parts?: TextPart[],
+): Range | null {
 	// CodeMirror's text is built from its lines (see `LintFramework.getTargetText`), and its spans
 	// already exclude line breaks. Everything else is built from `maskedTextParts`.
-	const children: { node: Node | null; length: number }[] =
-		target.closest('.cm-editor') != null
-			? leafNodes(target).map((node) => ({
-					node,
-					length:
-						node.nodeName === 'BR'
-							? (node as Element).closest('.cm-line')
-								? 0
-								: 1
-							: isIgnoredLeaf(node)
-								? 0
-								: (node.textContent ?? '').length,
-				}))
-			: maskedTextParts(target).map((part) => ({ node: part.node, length: part.text.length }));
+	const children: TextPart[] =
+		parts == null && target.closest('.cm-editor') != null
+			? leafNodes(target).map((node) => ({ node, text: codeMirrorLeafText(node) }))
+			: (parts ?? maskedTextParts(target));
 
 	const range = document.createRange();
 	let traversed = 0;
 
 	let startFound = false;
 
-	for (const { node: child, length } of children) {
+	for (const { node: child, text } of children) {
+		const length = text.length;
+
+		// Nothing before the span needs a look at the DOM.
+		if (!startFound && traversed + length <= span.start) {
+			traversed += length;
+			continue;
+		}
+
 		if (child == null || child.nodeName === 'BR' || length === 0) {
 			traversed += length;
 			continue;
 		}
 
-		// A skipped leaf contributes less text than it holds, so keep offsets inside the node.
+		// The DOM can have changed since the parts were read, so keep offsets inside the node.
 		const maxOffset = (child.textContent ?? '').length;
 
 		if (traversed + length > span.start && !startFound) {
@@ -312,6 +348,15 @@ export function getRangeForTextSpan(target: Element, span: Span): Range | null {
 	}
 
 	return null;
+}
+
+/** The text of a leaf in CodeMirror, whose spans exclude the line breaks of its lines. */
+function codeMirrorLeafText(node: Node): string {
+	if (node.nodeName === 'BR') {
+		return (node as Element).closest('.cm-line') ? '' : '\n';
+	}
+
+	return isIgnoredLeaf(node) ? '' : (node.textContent ?? '');
 }
 
 /** Leaves that hold no visible text, such as comments, which `innerText` leaves out too. */

@@ -2,7 +2,7 @@ import type { LintOptions } from 'harper.js';
 import { closestBox, type IgnorableLintBox } from './Box';
 import { isGoogleDocsTarget } from './computeLintBoxes/googleDocsUtilities';
 import computeLintBoxes from './computeLintBoxes/index';
-import { isHeading, isVisible, maskedTextParts } from './domUtils';
+import { isHeading, isVisible, maskedTextParts, type TextPart } from './domUtils';
 import { getCaretPosition, getCMRoot } from './editorUtils';
 import { getGoogleDocsLintWindows, MAX_LINT_TEXT_LENGTH } from './googleDocsLintWindows';
 import Highlights from './Highlights';
@@ -382,8 +382,11 @@ export default class LintFramework {
 		text: string | null;
 		isCM: boolean;
 		newLineIndices: number[];
+		/** The parts `text` was joined from, unless it comes from elsewhere (a form field, for example). */
+		parts?: TextPart[];
 	} {
 		let text: string | null = null;
+		let parts: TextPart[] | undefined;
 
 		// Check if it is a CodeMirror instance, which needs to be handled in a specific way.
 		const isCM = target instanceof HTMLElement && getCMRoot(target) != null;
@@ -399,7 +402,8 @@ export default class LintFramework {
 		} else if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) {
 			text = target.value;
 		} else {
-			text = leafText(target as HTMLElement);
+			parts = maskedTextParts(target as HTMLElement);
+			text = joinParts(parts);
 		}
 
 		const newLineIndices: number[] = [];
@@ -411,7 +415,7 @@ export default class LintFramework {
 			i++;
 		}
 
-		return { text, isCM, newLineIndices };
+		return { text, isCM, newLineIndices, parts };
 	}
 
 	private requestRender() {
@@ -428,7 +432,7 @@ export default class LintFramework {
 				}
 				const mapped = isGoogleDocsTarget(target);
 
-				const { text, isCM } = this.getTargetText(target);
+				const { text, isCM, parts } = this.getTargetText(target);
 				if (text == null) {
 					return [];
 				}
@@ -446,6 +450,7 @@ export default class LintFramework {
 						}
 
 						const lintBoxes = computeLintBoxes(target, currentLint, ruleName, {
+							textParts: parts,
 							ignoreLint: this.actions.ignoreLint
 								? async (hash: string) => {
 										await this.actions.ignoreLint?.(hash);
@@ -490,16 +495,14 @@ function truncateForLint(text: string): string {
 }
 
 /**
- * The text of a target built from its leaf nodes (see `maskedTextParts`), with the text of
+ * The text of a target joined from its leaf nodes (see `maskedTextParts`), with the text of
  * descendants that must not be checked (`SKIPPED_CONTENT_SELECTOR`: quoted text and signatures in
  * e-mail editors, non-editable widgets) blanked out. `getRangeForTextSpan` maps lint spans back
  * through the same parts. `innerText` would collapse whitespace that the DOM still holds, such as
  * the indentation of a saved e-mail draft, and shift every highlight after it.
  */
-function leafText(target: HTMLElement): string {
-	return maskedTextParts(target)
-		.map((part) => part.text)
-		.join('');
+function joinParts(parts: TextPart[]): string {
+	return parts.map((part) => part.text).join('');
 }
 
 /**

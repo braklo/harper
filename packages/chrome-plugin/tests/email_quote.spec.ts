@@ -40,6 +40,44 @@ test('Keeps a list item and the next line apart next to a signature.', async ({ 
 	expect(highlightBox.y + highlightBox.height / 2).toBeGreaterThan(listBox.y + listBox.height);
 });
 
+test('Checks the text above and below a quote, also while typing.', async ({ page }) => {
+	await page.goto('http://localhost:8081/email_quote_inline_reply.html');
+
+	const highlights = getHarperHighlights(page);
+	await expect(highlights).toHaveCount(2, { timeout: 24000 });
+
+	// The offsets of the text below must not depend on what the quote holds.
+	const expectPositions = async () => {
+		const boxes = await highlights.evaluateAll((els) =>
+			els.map((el) => el.getBoundingClientRect()).map(({ x, y, width }) => ({ x, y, width })),
+		);
+		boxes.sort((a, b) => a.y - b.y);
+		const quote = (await page.locator('blockquote').first().boundingBox())!;
+		const word = await page.evaluate(() => {
+			const range = document.createRange();
+			const text = document.getElementById('below')!.firstChild!;
+			const start = text.textContent!.indexOf('an test');
+			range.setStart(text, start);
+			range.setEnd(text, start + 'an'.length);
+			const { x, y } = range.getBoundingClientRect();
+			return { x, y };
+		});
+
+		expect(boxes).toHaveLength(2);
+		expect(boxes[0].y).toBeLessThan(quote.y);
+		expect(boxes[1].y).toBeGreaterThan(quote.y + quote.height - 1);
+		expect(Math.abs(boxes[1].x - word.x)).toBeLessThan(2);
+	};
+	await expect(expectPositions).toPass({ timeout: 10000 });
+
+	await page.locator('#below').click();
+	await page.keyboard.press('Home');
+	await page.keyboard.type('Well. ');
+
+	await expect(expectPositions).toPass({ timeout: 10000 });
+	await expect(highlights).toHaveCount(2);
+});
+
 for (const variant of ['comment', 'text']) {
 	test(`Checks a reply above a quote with a long ${variant}.`, async ({ page }) => {
 		await page.goto(`http://localhost:8081/email_quote_large.html?${variant}`);
