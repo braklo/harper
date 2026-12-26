@@ -1,6 +1,6 @@
 import { type Span, SuggestionKind } from 'harper.js';
 import { domRectToBox, type IgnorableLintBox, isBottomEdgeInBox, shrinkBoxToFit } from '../Box';
-import { getRangeForTextSpan } from '../domUtils';
+import { getRangeForTextSpan, type TextPart } from '../domUtils';
 import {
 	getCkEditorRoot,
 	getCMRoot,
@@ -29,7 +29,11 @@ export default function computeLintBoxes(
 	el: HTMLElement,
 	lint: UnpackedLint,
 	rule: string,
-	opts: { ignoreLint?: (hash: string) => Promise<void> },
+	opts: {
+		ignoreLint?: (hash: string) => Promise<void>;
+		/** The parts of the target's current text, shared by all its lints. */
+		textParts?: TextPart[];
+	},
 ): IgnorableLintBox[] {
 	const googleDocsBoxes = maybeComputeGoogleDocsLintBoxes(el, lint, rule, opts);
 	if (googleDocsBoxes != null) {
@@ -42,7 +46,7 @@ export default function computeLintBoxes(
 		if (isFormEl(el)) {
 			range = new TextFieldRange(el, lint.span.start, lint.span.end);
 		} else {
-			range = getRangeForTextSpan(el, lint.span as Span);
+			range = getRangeForTextSpan(el, lint.span as Span, opts.textParts);
 		}
 
 		if (!range) {
@@ -86,9 +90,11 @@ export default function computeLintBoxes(
 				rule,
 				range: range instanceof Range ? range : undefined,
 				applySuggestion: (sug: UnpackedSuggestion) => {
-					const current = isFormEl(el)
-						? (el as HTMLInputElement | HTMLTextAreaElement).value
-						: el.innerText;
+					// The span refers to the text that was linted, which differs from `innerText` when
+					// the target has skipped content (see `maskedLeafText`).
+					const current =
+						lint.source ??
+						(isFormEl(el) ? (el as HTMLInputElement | HTMLTextAreaElement).value : el.innerText);
 					replaceValue(el, lint.span, suggestionToReplacementText(sug, lint.span, current));
 				},
 				ignoreLint: opts.ignoreLint ? () => opts.ignoreLint!(lint.context_hash) : undefined,
