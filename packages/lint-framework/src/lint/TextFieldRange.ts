@@ -119,12 +119,28 @@ export default class TextFieldRange {
 		// Initialize text + scroll
 		text.nodeValue = field.value;
 		document.body.appendChild(mirror);
+		TextFieldRange.undoTextZoom(mirror);
 		mirror.scrollTop = field.scrollTop;
 		mirror.scrollLeft = field.scrollLeft;
 
 		const arena = { mirror, text, refs: 0 } as const;
 		TextFieldRange.arenas.set(field, arena);
 		return arena;
+	}
+
+	/**
+	 * Firefox can enlarge only the text of a page. The font size and line height copied from the
+	 * field already include that, and the browser enlarges them once more in the mirror, so
+	 * convert them back to their size before the zoom.
+	 */
+	private static undoTextZoom(mirror: HTMLDivElement): void {
+		const { fontSize, lineHeight } = mirror.style;
+		mirror.style.fontSize = '1000px';
+		const textZoom = Number.parseFloat(window.getComputedStyle(mirror).fontSize) / 1000 || 1;
+		mirror.style.fontSize = `${Number.parseFloat(fontSize) / textZoom}px`;
+		if (lineHeight.endsWith('px')) {
+			mirror.style.lineHeight = `${Number.parseFloat(lineHeight) / textZoom}px`;
+		}
 	}
 
 	/**
@@ -175,7 +191,10 @@ export default class TextFieldRange {
 				Number.parseFloat(computed.paddingBottom) -
 				Number.parseFloat(computed.borderTopWidth) -
 				Number.parseFloat(computed.borderBottomWidth);
-			if (contentHeight > 0) mirror.style.lineHeight = `${contentHeight}px`;
+			// Relative to the font size, which the browser may enlarge (see `undoTextZoom`).
+			if (contentHeight > 0) {
+				mirror.style.lineHeight = `${contentHeight / Number.parseFloat(computed.fontSize)}`;
+			}
 		}
 
 		Object.assign(mirror.style, {
