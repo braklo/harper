@@ -15,6 +15,9 @@ import { GoogleDocsBridgeRequestHandler } from './google-docs-bridge-request-han
 	const PROTOCOL_VERSION = 'harper-gdocs-bridge/v1';
 	const BRIDGE_ID = 'harper-google-docs-main-world-bridge';
 	const POLL_INTERVAL_MS = 125;
+	const PASTE_TIMEOUT_MS = 250;
+	const PASTE_POLL_INTERVAL_MS = 25;
+	const MAX_PASTE_ATTEMPTS = 2;
 	const EDITOR_SELECTOR = '.kix-appview-editor';
 	const EDITOR_CONTAINER_SELECTOR = '.kix-appview-editor-container';
 	const DOCS_EDITOR_SELECTOR = '#docs-editor';
@@ -652,6 +655,21 @@ import { GoogleDocsBridgeRequestHandler } from './google-docs-bridge-request-han
 		);
 	}
 
+	function dispatchPaste(target, text) {
+		const dataTransfer = new DataTransfer();
+		dataTransfer.setData('text/plain', text);
+		const pasteEvent = new ClipboardEvent('paste', {
+			clipboardData: dataTransfer,
+			cancelable: true,
+			bubbles: true,
+		});
+		// Firefox ignores the `clipboardData` option and gives the event an empty DataTransfer.
+		if (!pasteEvent.clipboardData?.types.includes('text/plain')) {
+			pasteEvent.clipboardData?.setData('text/plain', text);
+		}
+		target.dispatchEvent(pasteEvent);
+	}
+
 	async function handleReplaceTextRequest(request) {
 		const getAnnotatedText = getAnnotatedTextApi();
 		if (!getAnnotatedText) {
@@ -719,37 +737,36 @@ import { GoogleDocsBridgeRequestHandler } from './google-docs-bridge-request-han
 			return { kind: 'replaceText', applied: false };
 		}
 
-		target.focus?.();
-		annotated.setSelection(rawStart, rawEnd);
-
 		const expectedNextText =
 			currentText.slice(0, resolvedRange.start) +
 			replacementText +
 			currentText.slice(resolvedRange.end);
 
-		const didApplyReplacement = async () => {
-			const nextAnnotated = await getAnnotatedText();
-			const nextRaw = nextAnnotated?.getText?.();
-			return mapped
+		const isExpectedResult = (nextRaw) =>
+			mapped
 				? nextRaw === rawText.slice(0, rawStart) + replacementText + rawText.slice(rawEnd)
 				: normalizeGoogleDocsText(nextRaw) === expectedNextText;
-		};
 
-		const dataTransfer = new DataTransfer();
-		dataTransfer.setData('text/plain', replacementText);
-		const pasteEvent = new ClipboardEvent('paste', {
-			clipboardData: dataTransfer,
-			cancelable: true,
-			bubbles: true,
-		});
-		// Firefox ignores the `clipboardData` option and gives the event an empty DataTransfer.
-		if (pasteEvent.clipboardData?.getData('text/plain') !== replacementText) {
-			pasteEvent.clipboardData?.setData('text/plain', replacementText);
+		// Google Docs occasionally drops a paste and leaves the text as it was, so paste again.
+		// Any other change is final, because the range may no longer point at the same text.
+		let nextAnnotated = annotated;
+		let nextRaw = rawText;
+		for (let attempt = 0; attempt < MAX_PASTE_ATTEMPTS && nextRaw === rawText; attempt += 1) {
+			target.focus?.();
+			nextAnnotated.setSelection(rawStart, rawEnd);
+			dispatchPaste(target, replacementText);
+
+			const deadline = performance.now() + PASTE_TIMEOUT_MS;
+			let delay = 0;
+			do {
+				await new Promise((resolve) => setTimeout(resolve, delay));
+				delay = PASTE_POLL_INTERVAL_MS;
+				nextAnnotated = (await getAnnotatedText()) ?? nextAnnotated;
+				nextRaw = nextAnnotated.getText?.() ?? '';
+			} while (nextRaw === rawText && performance.now() < deadline);
 		}
-		target.dispatchEvent(pasteEvent);
 
-		await new Promise((resolve) => setTimeout(resolve, 0));
-		const applied = await didApplyReplacement();
+		const applied = isExpectedResult(nextRaw);
 		if (applied) {
 			queueMicrotask(() => {
 				void syncText();
