@@ -43,7 +43,9 @@ manifest.browser_specific_settings = {
 	gecko: {
 		...gecko,
 		id: process.env.THUNDERBIRD_EXTENSION_ID ?? gecko.id,
-		strict_min_version: '128.0',
+		// 140 is the first version with the CSS Custom Highlight API. Without it Harper draws its
+		// underlines in render boxes, and in the compose window those end up in saved drafts.
+		strict_min_version: '140.0',
 	},
 };
 if (process.env.THUNDERBIRD_EXTENSION_NAME) manifest.name = process.env.THUNDERBIRD_EXTENSION_NAME;
