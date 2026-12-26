@@ -1140,8 +1140,12 @@ impl LanguageServer for Backend {
 
             self.plugins.retry_failed();
 
+            let may_be_english = matches!(config_lock.language.as_str(), "en" | "auto");
+
             for doc in doc_lock.values_mut() {
-                if config_lock.language != "en" {
+                // `update_document` builds a linter only for a document whose language or
+                // dictionary changes, so the ones that stay English need theirs from here.
+                if !may_be_english || doc.plugin.is_some() {
                     doc.linter = LintGroup::default();
                     continue;
                 }

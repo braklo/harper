@@ -742,6 +742,61 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// With `"language": "auto"`, new settings used to leave open English documents without a
+    /// linter until they were closed.
+    #[tokio::test]
+    async fn english_documents_are_checked_after_a_settings_change() {
+        use serde_json::json;
+        use tower_lsp_server::{LanguageServer, LspService, UriExt, lsp_types::*};
+
+        let path = std::env::temp_dir().join(format!("harper-ls-auto-{}.md", std::process::id()));
+        std::fs::write(&path, "This is an test.").unwrap();
+        let uri = Uri::from_file_path(&path).unwrap();
+
+        let (service, _socket) = LspService::new(|client| {
+            crate::backend::Backend::new(client, crate::config::Config::default())
+        });
+        let server = service.inner();
+        let has_actions = async || {
+            let params = serde_json::from_value(json!({
+                "textDocument": { "uri": uri },
+                "range": {
+                    "start": { "line": 0, "character": 8 },
+                    "end": { "line": 0, "character": 10 },
+                },
+                "context": { "diagnostics": [] },
+            }))
+            .unwrap();
+            !server
+                .code_action(params)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_empty()
+        };
+
+        server
+            .did_open(DidOpenTextDocumentParams {
+                text_document: TextDocumentItem::new(
+                    uri.clone(),
+                    "markdown".to_owned(),
+                    1,
+                    "This is an test.".to_owned(),
+                ),
+            })
+            .await;
+        assert!(has_actions().await);
+
+        server
+            .did_change_configuration(DidChangeConfigurationParams {
+                settings: json!({ "harper-ls": { "language": "auto" } }),
+            })
+            .await;
+        assert!(has_actions().await);
+
+        let _ = std::fs::remove_file(path);
+    }
+
     #[test]
     fn missing_or_mismatched_plugin_gives_no_linter() {
         let dir = std::env::temp_dir().join("harper-ls-no-plugins");
