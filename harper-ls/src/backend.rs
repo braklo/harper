@@ -123,10 +123,9 @@ impl Backend {
     /// The language a document is being checked in.
     async fn document_language(&self, uri: &Uri) -> String {
         let docs = self.doc_state.lock().await;
-        match docs.get(uri) {
-            Some(doc) => doc.language.clone(),
-            None => "en".to_owned(),
-        }
+        docs.get(uri)
+            .and_then(|doc| doc.language.clone())
+            .unwrap_or_else(|| "en".to_owned())
     }
 
     /// Load a specific file's dictionary
@@ -373,15 +372,37 @@ impl Backend {
         .await
         .with_context(|| format!("Unable to read from file {uri:?}"))?;
 
-        self.update_document(uri, &content, language_id).await
+        self.update_document(uri, &content, language_id).await?;
+        Ok(())
     }
 
+    /// Returns false if the document was closed or replaced before the update could be applied.
     async fn update_document(
         &self,
         uri: &Uri,
         text: &str,
         language_id: Option<&str>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
+        // Register the open before asking the client for settings. A close or reopen can
+        // arrive while we wait, and only the original session should receive this update.
+        let session = {
+            let mut docs = self.doc_state.lock().await;
+            if let Some(language_id) = language_id {
+                docs.insert(
+                    uri.clone(),
+                    DocumentState {
+                        uri: uri.clone(),
+                        language_id: language_id.to_owned(),
+                        ..Default::default()
+                    },
+                );
+            }
+            let Some(doc) = docs.get(uri) else {
+                return Ok(false);
+            };
+            doc.session.clone()
+        };
+
         self.pull_config().await;
 
         // Copy necessary configuration to avoid holding lock.
@@ -413,6 +434,12 @@ impl Backend {
         };
 
         let mut doc_lock = self.doc_state.lock().await;
+        let Some(doc_state) = doc_lock
+            .get_mut(uri)
+            .filter(|doc| Arc::ptr_eq(&doc.session, &session))
+        else {
+            return Ok(false);
+        };
 
         if !exclude_patterns.is_empty()
             && exclude_patterns.is_match(
@@ -421,27 +448,26 @@ impl Backend {
             )
         {
             doc_lock.remove(uri);
-            return Ok(());
+            return Ok(true);
         }
 
-        let ignored_lints = self.load_ignored_lints(uri).await.unwrap_or_default();
+        if language_id.is_some() {
+            doc_state.ignored_lints = self.load_ignored_lints(uri).await.unwrap_or_default();
+        }
 
         // What the language is guessed from: the text of a prose document, the comments of a
         // source file, the text between the markup of TeX, HTML, ...
-        let effective_id = language_id.or(doc_lock.get(uri).and_then(|d| d.language_id.as_deref()));
-        let detection_text = if configured_language == "auto" {
-            effective_id
-                .filter(|id| plugin_format(id).is_none())
-                .and_then(|id| region_parser(id, markdown_options))
-                .map(|parser| {
-                    let document = Document::new_curated(text, &parser);
-                    let source = document.get_source();
-                    comment_regions(&document)
-                        .into_iter()
-                        .map(|(start, end)| source[start..end].iter().collect::<String>())
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                })
+        let is_whole_prose = plugin_format(&doc_state.language_id).is_some();
+        let detection_text = if configured_language == "auto" && !is_whole_prose {
+            region_parser(&doc_state.language_id, markdown_options).map(|parser| {
+                let document = Document::new_curated(text, &parser);
+                let source = document.get_source();
+                comment_regions(&document)
+                    .into_iter()
+                    .map(|(start, end)| source[start..end].iter().collect::<String>())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
         } else {
             None
         };
@@ -449,9 +475,9 @@ impl Backend {
             &self.plugins,
             &configured_language,
             &fallback_language,
-            detection_text.is_some() || effective_id.is_some_and(|id| plugin_format(id).is_some()),
+            detection_text.is_some() || is_whole_prose,
             detection_text.as_deref().unwrap_or(text),
-            doc_lock.get(uri).map(|d| d.language.clone()),
+            doc_state.language.clone(),
             &plugin_dir,
         );
 
@@ -465,41 +491,20 @@ impl Backend {
         // for them would only waste time and memory.
         let is_english = language == "en";
 
-        let doc_state = doc_lock.entry(uri.clone()).or_insert_with(|| {
-            info!("Constructing new LintGroup for new document.");
-
-            DocumentState {
-                ignored_lints,
-                linter: if is_english {
-                    LintGroup::new_curated(dict.clone(), dialect)
-                        .with_lint_config(lint_config.clone())
-                } else {
-                    LintGroup::default()
-                },
-                language_id: language_id.map(|v| v.to_string()),
-                language: language.clone(),
-                dict: dict.clone(),
-                uri: uri.clone(),
-                ..Default::default()
-            }
-        });
-
-        let language_changed = doc_state.language != language;
-        doc_state.language = language.clone();
+        // A new document has no language yet, so its linter is built here as well.
+        let language_changed = doc_state.language.as_deref() != Some(language.as_str());
+        doc_state.language = Some(language.clone());
 
         if language_changed || doc_state.dict != dict {
             doc_state.dict = dict.clone();
             if is_english {
-                info!("Constructing new linter because of modified dictionary.");
+                info!("Constructing new linter because of modified language or dictionary.");
                 doc_state.linter = LintGroup::new_curated(dict.clone(), dialect)
                     .with_lint_config(lint_config.clone());
             }
         }
 
-        let Some(language_id) = &doc_state.language_id else {
-            doc_lock.remove(uri);
-            return Ok(());
-        };
+        let language_id = &doc_state.language_id;
 
         doc_state.plugin = None;
         // Prose goes to the plugin whole. Of anything else (source code, TeX, HTML, a commit
@@ -543,7 +548,7 @@ impl Backend {
                 Some(linter) => doc_state.plugin = Some(linter),
                 None => {
                     doc_lock.remove(uri);
-                    return Ok(());
+                    return Ok(true);
                 }
             }
         }
@@ -562,7 +567,9 @@ impl Backend {
                 doc_state.ident_dict = new_dict.clone();
 
                 let language = doc_state.language.clone();
-                let mut merged = backend.generate_file_dictionary(uri, &language).await?;
+                let mut merged = backend
+                    .generate_file_dictionary(uri, language.as_deref().unwrap_or("en"))
+                    .await?;
                 merged.add_dictionary(new_dict);
                 let merged = Arc::new(merged);
 
@@ -663,7 +670,7 @@ impl Backend {
             }
         }
 
-        Ok(())
+        Ok(true)
     }
 
     async fn generate_code_actions(
@@ -760,7 +767,13 @@ impl Backend {
     /// [language-server.harper-ls.config.harper-ls]
     /// diagnosticDelayMs = 1000
     /// ```
-    pub async fn schedule_diagnostics(&self, uri: &Uri, delay_ms: u64) {
+    async fn schedule_diagnostics(&self, uri: &Uri, delay_ms: u64) {
+        // Keep the document locked through registration so a close cannot miss this task.
+        let docs = self.doc_state.lock().await;
+        if !docs.contains_key(uri) {
+            return;
+        }
+
         let task_uri = uri.clone();
         let backend = self.clone();
         let handle = tokio::spawn(async move {
@@ -769,7 +782,9 @@ impl Backend {
         });
 
         let mut tasks = self.pending_diagnostic_tasks.lock().await;
-        tasks.insert(uri.clone(), handle);
+        if let Some(previous) = tasks.insert(uri.clone(), handle) {
+            previous.abort();
+        }
     }
 }
 
@@ -859,17 +874,15 @@ impl LanguageServer for Backend {
     }
 
     async fn did_open(&self, params: DidOpenTextDocumentParams) {
-        self.update_document(
-            &params.text_document.uri,
-            &params.text_document.text,
-            Some(&params.text_document.language_id),
-        )
-        .await
-        .map_err(|err| error!("{err}"))
-        .err();
-
-        self.publish_diagnostics_immediately(&params.text_document.uri)
-            .await;
+        let doc = params.text_document;
+        match self
+            .update_document(&doc.uri, &doc.text, Some(&doc.language_id))
+            .await
+        {
+            Ok(true) => self.publish_diagnostics_immediately(&doc.uri).await,
+            Ok(false) => {}
+            Err(err) => error!("{err}"),
+        }
     }
 
     async fn did_change(&self, params: DidChangeTextDocumentParams) {
@@ -877,19 +890,20 @@ impl LanguageServer for Backend {
             return;
         };
 
-        if let Err(err) = self
+        match self
             .update_document(&params.text_document.uri, &last.text, None)
             .await
         {
-            error!("{err}")
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(err) => {
+                error!("{err}");
+                return;
+            }
         }
 
         let delay_ms = self.config.read().await.diagnostic_delay_ms;
         if delay_ms > 0 {
-            // Diagnostics delay is configured, abort pending diagnostic task
-            // and schedule a new diagnostic run in delay_ms milliseconds.
-            self.abort_pending_diagnostics(&params.text_document.uri)
-                .await;
             self.schedule_diagnostics(&params.text_document.uri, delay_ms)
                 .await;
         } else {
@@ -1169,10 +1183,8 @@ impl LanguageServer for Backend {
 
 #[cfg(test)]
 mod tests {
-    use super::Backend;
-    use harper_core::Dialect;
-    use harper_core::spell::Dictionary;
-    use harper_dictionary_wordlist::load_dict;
+    use super::*;
+    use tower_lsp_server::{LspService, lsp_types::TextDocumentIdentifier};
 
     #[tokio::test]
     async fn merges_a_language_dictionary_into_the_shared_one() {
@@ -1196,5 +1208,50 @@ mod tests {
         assert!(shared.exists());
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The language of a document that is only registered is not chosen yet: `en` here would count
+    /// as the language it had before, and short text would never get `fallbackLanguage`.
+    #[tokio::test]
+    async fn a_document_has_no_language_until_its_first_update() {
+        let (service, _socket) = LspService::new(|client| Backend::new(client, Config::default()));
+        let backend = service.inner();
+        let uri: Uri = "untitled:example".parse().unwrap();
+
+        let config = backend.config.write().await;
+        let open = backend.update_document(&uri, "Some text.", Some("markdown"));
+        tokio::pin!(open);
+        assert!(futures::poll!(&mut open).is_pending());
+        assert_eq!(backend.doc_state.lock().await[&uri].language, None);
+        assert_eq!(backend.document_language(&uri).await, "en");
+        drop(config);
+
+        assert!(open.await.unwrap());
+        let docs = backend.doc_state.lock().await;
+        assert_eq!(docs[&uri].language.as_deref(), Some("en"));
+    }
+
+    #[tokio::test]
+    async fn closing_while_loading_config_does_not_reopen_the_document() {
+        let (service, _socket) = LspService::new(|client| Backend::new(client, Config::default()));
+        let backend = service.inner();
+        let uri: Uri = "untitled:example".parse().unwrap();
+
+        let config = backend.config.write().await;
+        let open = backend.update_document(&uri, "Some text.", Some("markdown"));
+        tokio::pin!(open);
+        assert!(futures::poll!(&mut open).is_pending());
+        backend
+            .did_close(DidCloseTextDocumentParams {
+                text_document: TextDocumentIdentifier::new(uri.clone()),
+            })
+            .await;
+        drop(config);
+
+        assert!(!open.await.unwrap());
+        assert!(backend.doc_state.lock().await.is_empty());
+
+        backend.schedule_diagnostics(&uri, 1000).await;
+        assert!(backend.pending_diagnostic_tasks.lock().await.is_empty());
     }
 }
