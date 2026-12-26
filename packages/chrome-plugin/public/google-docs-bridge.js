@@ -737,13 +737,16 @@ import { GoogleDocsBridgeRequestHandler } from './google-docs-bridge-request-han
 
 		const dataTransfer = new DataTransfer();
 		dataTransfer.setData('text/plain', replacementText);
-		target.dispatchEvent(
-			new ClipboardEvent('paste', {
-				clipboardData: dataTransfer,
-				cancelable: true,
-				bubbles: true,
-			}),
-		);
+		const pasteEvent = new ClipboardEvent('paste', {
+			clipboardData: dataTransfer,
+			cancelable: true,
+			bubbles: true,
+		});
+		// Firefox ignores the `clipboardData` option and gives the event an empty DataTransfer.
+		if (pasteEvent.clipboardData?.getData('text/plain') !== replacementText) {
+			pasteEvent.clipboardData?.setData('text/plain', replacementText);
+		}
+		target.dispatchEvent(pasteEvent);
 
 		await new Promise((resolve) => setTimeout(resolve, 0));
 		const applied = await didApplyReplacement();

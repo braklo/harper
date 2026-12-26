@@ -80,6 +80,19 @@ type PendingRequest = {
 
 type BridgeNotificationListener = (message: GoogleDocsNotificationMessage['notification']) => void;
 
+/** Only defined in Firefox content scripts. */
+declare const cloneInto: (<T>(value: T, targetScope: object) => T) | undefined;
+
+/**
+ * Makes a content script object readable by the page.
+ *
+ * Firefox denies the page access to objects created in a content script, including
+ * `CustomEvent.detail`, unless they are cloned into the page. Other browsers copy them already.
+ */
+function toPageObject<T>(value: T, pageWindow: Window): T {
+	return typeof cloneInto === 'function' ? cloneInto(value, pageWindow) : value;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return value != null && typeof value === 'object';
 }
@@ -203,7 +216,11 @@ export default class GoogleDocsBridgeClient {
 			}, this.requestTimeoutMs);
 
 			this.pending.set(requestId, { resolve, reject, timeoutId });
-			this.documentRef.dispatchEvent(new CustomEvent(EVENT_REQUEST, { detail: requestMessage }));
+			this.documentRef.dispatchEvent(
+				new CustomEvent(EVENT_REQUEST, {
+					detail: toPageObject(requestMessage, this.documentRef.defaultView ?? window),
+				}),
+			);
 		});
 	}
 
