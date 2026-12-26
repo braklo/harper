@@ -336,13 +336,14 @@ function flyoutPanel(
 		]),
 	];
 	if (actions.setRuleEnabled && box.rule) {
+		const ruleName = lint.rule_label ?? box.rule;
 		children.push(
 			button(
-				`Disable rule ${box.rule}`,
+				`Disable rule ${ruleName}`,
 				() => runAndClose(() => actions.setRuleEnabled!(box.rule, false)),
 				{
 					className: 'harper-disable',
-					title: `Disable the ${box.rule} rule`,
+					title: `Disable the ${ruleName} rule`,
 				},
 			),
 		);

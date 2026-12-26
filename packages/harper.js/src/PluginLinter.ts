@@ -528,9 +528,9 @@ export default class PluginLinter implements Linter {
 		}
 	}
 
-	/** The names the plugin gives its rules. A plugin that predates them answers the request with
-	 * an error, which also means that it has none. */
-	private async getRuleLabels(): Promise<Record<string, string>> {
+	/** The names the plugin gives its rules, by their key. A plugin that predates them answers the
+	 * request with an error, which also means that it has none. */
+	async getRuleLabels(): Promise<Record<string, string>> {
 		try {
 			return await this.call<Record<string, string>>('rule_labels', undefined);
 		} catch (e) {

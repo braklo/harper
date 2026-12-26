@@ -15,6 +15,8 @@ export type UnpackedLint = {
 	suggestions: UnpackedSuggestion[];
 	context_hash: string;
 	source: string;
+	/** A readable name of the rule, if it has one. */
+	rule_label?: string;
 };
 
 export type UnpackedLintGroups = Record<string, UnpackedLint[]>;

@@ -122,6 +122,8 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
 let linter: Linter;
 /** `en`, or the id of the language plugin the linter was built from. */
 let language = 'en';
+/** The names the language plugin gives its rules, by their key. Empty for English. */
+let ruleLabels: Record<string, string> = {};
 const WEIRPACKS_KEY = 'weirpacks';
 const linterStorageKeys = [
 	'dialect',
@@ -376,6 +378,9 @@ async function handleLint(
 	const unpackedEntries = await Promise.all(
 		Object.entries(grouped).map(async ([source, lints]) => {
 			const unpacked = await Promise.all(lints.map((lint) => unpackLint(req.text, lint, linter)));
+			for (const lint of unpacked) {
+				lint.rule_label = ruleLabels[source];
+			}
 
 			// Free the lints
 			lints.forEach((l) => {
@@ -1040,8 +1045,10 @@ async function initializeLinter(dialect: Dialect) {
 		});
 	}
 
+	ruleLabels = {};
 	if (linter instanceof PluginLinter) {
 		await linter.setPluginDialect(await getPluginDialect(linter));
+		ruleLabels = await linter.getRuleLabels();
 	}
 
 	await Promise.all([
