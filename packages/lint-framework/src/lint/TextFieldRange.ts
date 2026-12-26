@@ -223,6 +223,22 @@ export default class TextFieldRange {
 			(rect) => new DOMRect(rect.x - dx, rect.y - dy, rect.width, rect.height),
 		);
 
+		// The rects are as tall as the font. When the line is shorter than that, the last line's rects
+		// end below the field, although the text is there to see. Cut them off at the bottom edge, so
+		// they do not count as scrolled out of view. A single-line input has no other line to show.
+		const lineHeight = Number.parseFloat(window.getComputedStyle(mirror).lineHeight) * scaleY;
+		const bottom = mirror.getBoundingClientRect().bottom;
+		arr = arr.map((rect) => {
+			const overhang =
+				this.field instanceof HTMLInputElement
+					? rect.height
+					: Math.max(0, (rect.height - lineHeight) / 2 || 0) + 1; // Browsers round to whole pixels
+			const below = rect.bottom - bottom;
+			return below > 0 && below < overhang
+				? new DOMRect(rect.x, rect.y, rect.width, rect.height - below - 0.01)
+				: rect;
+		});
+
 		const fieldBox = domRectToBox(this.field.getBoundingClientRect());
 
 		// Filter out rectangles that should be hidden
