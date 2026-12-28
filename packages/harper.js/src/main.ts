@@ -11,6 +11,7 @@ export { default as LocalLinter } from './LocalLinter';
 export {
 	default as LanguageChoice,
 	ENGLISH,
+	type LanguageDecision,
 	type LanguageHost,
 	type LanguageRun,
 	type OtherLanguageText,

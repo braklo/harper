@@ -45,6 +45,23 @@ describe('LanguageChoice', () => {
 		expect(runs[1].end).toBe([...text].length);
 	});
 
+	test('tells when no installed language explains a text', async () => {
+		const text = 'Dnes je veľmi pekne a slnečno. Heute ist das Wetter wirklich sehr schön.';
+		const choice = new LanguageChoice(binary, host());
+		const runs = await choice.languagesOf(text, 'sk');
+		expect(runs.map((r) => r.unexplained)).toEqual([false, true]);
+		expect([...text].slice(runs[1].start).join('')).toBe(
+			'Heute ist das Wetter wirklich sehr schön.',
+		);
+		expect(await choice.mayBeUnexplained(text)).toBe(true);
+	});
+
+	test('does not take English with a typo or code for a foreign language', async () => {
+		const choice = new LanguageChoice(binary, host());
+		const text = 'Please run `cargo_x --no-dflt` in src/lib.rs and check teh result.';
+		expect(await choice.mayBeUnexplained(text)).toBe(false);
+	});
+
 	test('gives a text without words no language', async () => {
 		expect(await new LanguageChoice(binary, host()).languagesOf('--- 12', 'sk')).toEqual([]);
 	});

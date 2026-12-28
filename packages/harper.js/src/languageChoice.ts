@@ -30,6 +30,15 @@ export interface LanguageRun {
 	start: number;
 	end: number;
 	language: string;
+	/** The text is in a language that is not installed; `language` is only the best of the
+	 * installed ones. */
+	unexplained: boolean;
+}
+
+/** What the rules say about one piece of text. */
+export interface LanguageDecision {
+	language: string;
+	unexplained: boolean;
 }
 
 interface Sentence {
@@ -42,6 +51,7 @@ interface Evidence {
 	words: number;
 	unknown: number;
 	only_diacritics_missing: boolean;
+	diacritics_missing: number;
 }
 
 export default class LanguageChoice {
@@ -60,13 +70,43 @@ export default class LanguageChoice {
 		return JSON.parse(wasm.language_unknown_words_from_lints(text, JSON.stringify(lints)));
 	}
 
-	/** The language of one piece of text. `surrounding` is the language of the text around it. */
-	async languageOf(
+	/** What English makes of the text, as the rules take it. */
+	private async english(text: string): Promise<string> {
+		const counted = await this.host.englishUnknownWords(text);
+		return JSON.stringify({ words: counted.words, unknown: counted.unknown.length });
+	}
+
+	/**
+	 * Whether any part of the text could be in a language that is not installed, judged by English
+	 * alone. It asks no plugin, so a host that checks everything in one language need not load the
+	 * others to find out that there is nothing to tell apart.
+	 */
+	async mayBeUnexplained(text: string): Promise<boolean> {
+		const wasm = await this.wasm();
+		const chars = [...text];
+		const sentences: Sentence[] = JSON.parse(wasm.language_sentences(text));
+		const parts = sentences.map((s) => chars.slice(s.start, s.end).join(''));
+		for (const paragraph of new Set(sentences.map((s) => s.paragraph))) {
+			const own = sentences.filter((s) => s.paragraph === paragraph);
+			if (own.length > 1) {
+				parts.push(chars.slice(own[0].start, own[own.length - 1].end).join(''));
+			}
+		}
+		for (const part of parts) {
+			const english = await this.english(wasm.language_without_code(part));
+			if (wasm.language_unexplained(english, '[]', false)) return true;
+		}
+		return false;
+	}
+
+	/** The language of one piece of text, and whether an installed language explains it at all.
+	 * `surrounding` is what was decided about the text around it. */
+	async decide(
 		text: string,
 		fallback: string,
 		previous: string | null,
-		surrounding: string | null,
-	): Promise<string> {
+		surrounding: LanguageDecision | null,
+	): Promise<LanguageDecision> {
 		const wasm = await this.wasm();
 		const installed = await this.host.installed();
 
@@ -77,7 +117,12 @@ export default class LanguageChoice {
 				detected.push({ language, confidence });
 			}
 		}
-		const hints = JSON.stringify({ fallback, previous, surrounding, detected });
+		const hints = JSON.stringify({
+			fallback,
+			previous,
+			surrounding: surrounding?.language ?? null,
+			detected,
+		});
 
 		const evidence: [string, Evidence][] = [];
 		const ask = async (language: string): Promise<Evidence | null> => {
@@ -91,30 +136,53 @@ export default class LanguageChoice {
 			if (answer != null) evidence.push([language, answer]);
 		}
 
-		const counted = await this.host.englishUnknownWords(text);
-		const english = JSON.stringify({
-			words: counted.words,
-			unknown: counted.unknown.length,
-		});
+		const english = await this.english(text);
+		const around = surrounding?.unexplained === true;
+		const explained = wasm.language_explained(english, JSON.stringify(evidence));
+		// Worked out before the other languages are asked: when English or a candidate accounts
+		// for the text, there is no reason to load them.
+		const mayBeUnexplained =
+			wasm.language_unexplained(english, JSON.stringify(evidence), around) &&
+			wasm.language_unexplained(
+				await this.english(wasm.language_without_code(text)),
+				JSON.stringify(evidence),
+				around,
+			);
 
-		// Nothing so far explains the text: ask the other languages too.
-		if (!wasm.language_explained(english, JSON.stringify(evidence))) {
+		const others: [string, Evidence][] = [];
+		if (!explained || mayBeUnexplained) {
 			for (const language of installed) {
 				if (language === ENGLISH || evidence.some(([asked]) => asked === language)) continue;
 				const answer = await ask(language);
-				if (answer != null && wasm.language_accounts_for(JSON.stringify(answer))) {
-					evidence.push([language, answer]);
-					break;
-				}
+				if (answer == null) continue;
+				others.push([language, answer]);
+				// Nothing can account for the text better than a language that knows it all.
+				if (answer.unknown === 0 && wasm.language_accounts_for(JSON.stringify(answer))) break;
 			}
 		}
+		const unexplained =
+			mayBeUnexplained &&
+			wasm.language_unexplained(
+				await this.english(wasm.language_without_code(text)),
+				JSON.stringify(others),
+				around,
+			);
+		if (!explained) {
+			const best = others
+				.filter(([, e]) => wasm.language_accounts_for(JSON.stringify(e)))
+				.sort(([, a], [, b]) => a.unknown - b.unknown)[0];
+			if (best != null) evidence.push(best);
+		}
 
-		return wasm.language_choose(
-			hints,
-			wasm.language_word_count(text),
-			english,
-			JSON.stringify(evidence),
-		);
+		return {
+			language: wasm.language_choose(
+				hints,
+				wasm.language_word_count(text),
+				english,
+				JSON.stringify(evidence),
+			),
+			unexplained,
+		};
 	}
 
 	/**
@@ -131,13 +199,13 @@ export default class LanguageChoice {
 		const sentences: Sentence[] = JSON.parse(wasm.language_sentences(text));
 		const part = (start: number, end: number) => chars.slice(start, end).join('');
 
-		const chosen: string[] = [];
+		const chosen: LanguageDecision[] = [];
 		for (let i = 0; i < sentences.length; ) {
 			const paragraph = sentences[i].paragraph;
 			let end = i + 1;
 			while (end < sentences.length && sentences[end].paragraph === paragraph) end++;
 
-			const whole = await this.languageOf(
+			const whole = await this.decide(
 				part(sentences[i].start, sentences[end - 1].end),
 				fallback,
 				previous,
@@ -147,9 +215,7 @@ export default class LanguageChoice {
 				chosen.push(whole);
 			} else {
 				for (const sentence of sentences.slice(i, end)) {
-					chosen.push(
-						await this.languageOf(part(sentence.start, sentence.end), fallback, null, whole),
-					);
+					chosen.push(await this.decide(part(sentence.start, sentence.end), fallback, null, whole));
 				}
 			}
 			i = end;

@@ -4,7 +4,12 @@ import { SuggestionKind } from 'harper.js';
 import { h, type VNode } from 'virtual-dom';
 import bookDownSvg from '../../assets/bookDownSvg';
 import type { Box, IgnorableLintBox } from '../Box';
-import { type LintKind, lintKindColor, lintKindTextColor } from '../lintKindColor';
+import {
+	type LintKind,
+	lintKindColor,
+	lintKindLineStyle,
+	lintKindTextColor,
+} from '../lintKindColor';
 import { type createSuggestionSession, SuggestionAction } from '../SuggestionAction';
 import type { FeedbackDraft } from '../SuggestionFeedback';
 import type { UnpackedLint, UnpackedSuggestion } from '../unpackLint';
@@ -136,23 +141,25 @@ function domHook(setup: (node: HTMLElement) => () => void) {
 function popupHook(props: Parameters<typeof SuggestionBox>[0], refocusClose: () => void) {
 	return domHook((node) => {
 		const list = node.querySelector<HTMLElement>('.harper-container')!;
-		const flyout = node.querySelector<HTMLElement>('.harper-flyout')!;
+		const flyout = node.querySelector<HTMLElement>('.harper-flyout');
 		const measure = () => {
 			if (!node.isConnected) return;
 			const listHeight = list.offsetHeight;
 			if (props.feedback) {
-				flyout.style.setProperty('--harper-list-height', `${listHeight}px`);
+				flyout?.style.setProperty('--harper-list-height', `${listHeight}px`);
 			}
 			const position = popupPosition(
 				props.box,
 				{ width: window.innerWidth, height: window.innerHeight },
 				{ width: list.offsetWidth, height: listHeight },
-				{ width: flyout.offsetWidth, height: flyout.offsetHeight },
+				{ width: flyout?.offsetWidth ?? 0, height: flyout?.offsetHeight ?? 0 },
 			);
 			node.style.top = `${position.top}px`;
 			node.style.left = `${position.left}px`;
-			flyout.style.left = `${position.flyoutLeft}px`;
-			flyout.style.top = `${position.flyoutTop}px`;
+			if (flyout) {
+				flyout.style.left = `${position.flyoutLeft}px`;
+				flyout.style.top = `${position.flyoutTop}px`;
+			}
 			node.style.transformOrigin = `${position.flipped ? 'bottom' : 'top'} ${position.opensLeft ? 'right' : 'left'}`;
 			node.style.visibility = 'visible';
 		};
@@ -162,7 +169,8 @@ function popupHook(props: Parameters<typeof SuggestionBox>[0], refocusClose: () 
 			if (props.autofocus && !node.dataset.autofocused) {
 				saveCursorState();
 				node.dataset.autofocused = 'true';
-				focusRow(node, props.selectedIndex);
+				if (flyout) focusRow(node, props.selectedIndex);
+				else node.querySelector<HTMLElement>('.harper-list-link')?.focus({ preventScroll: true });
 			}
 			measure();
 		});
@@ -173,7 +181,7 @@ function popupHook(props: Parameters<typeof SuggestionBox>[0], refocusClose: () 
 		};
 		const observer = new ResizeObserver(measure);
 		observer.observe(list);
-		observer.observe(flyout);
+		if (flyout) observer.observe(flyout);
 		window.addEventListener('resize', measure);
 		window.addEventListener('keydown', onEscape);
 		return () => {
@@ -379,7 +387,11 @@ function flyoutPanel(
 	);
 }
 
-function listFooter(props: Parameters<typeof SuggestionBox>[0], refocusClose: () => void) {
+function listFooter(
+	props: Parameters<typeof SuggestionBox>[0],
+	refocusClose: () => void,
+	settingsLabel = 'Go to Harper settings',
+) {
 	const children = [];
 	if (props.actions.openOptions) {
 		children.push(
@@ -403,7 +415,7 @@ function listFooter(props: Parameters<typeof SuggestionBox>[0], refocusClose: ()
 						},
 						[],
 					),
-					'Go to Harper settings',
+					settingsLabel,
 				],
 			),
 		);
@@ -449,6 +461,8 @@ function styleTag(kind: LintKind, withFeedback: boolean) {
 .harper-kind { padding:6px 10px; font-size:12px; font-weight:600; border-bottom:2px solid; }
 .harper-body { padding:8px 10px; font-size:12px; line-height:17px; color:#57606a; overflow-wrap:anywhere; }
 .harper-body p { margin:0; }
+.harper-single { width:min(270px, calc(100vw - 16px)); }
+.harper-list-link { display:inline-flex; text-decoration:none; background:#e5e5e5; color:#000000; }
 .harper-body p + p { margin-top:8px; }
 .harper-body code { text-decoration:underline solid ${lintKindColor(kind)} 2px; padding:0.125rem; border-radius:0.25rem; }
 .harper-actions { display:flex; flex-wrap:wrap; gap:6px; padding:0 10px 8px; }
@@ -498,7 +512,7 @@ function styleTag(kind: LintKind, withFeedback: boolean) {
  .harper-disable:hover, .harper-close-btn:hover { color:#e6edf3; }
  .harper-btn { background:#21262d; color:#c9d1d9; }
  .harper-btn:hover { filter:brightness(1.15); }
- .harper-dismiss { background:#4b4b4b; color:#ffffff; }
+ .harper-dismiss, .harper-list-link { background:#4b4b4b; color:#ffffff; }
  .harper-disable, .harper-list-footer, .harper-hint-drawer { border-top-color:#30363d; }
  .harper-hint-drawer { background:#151b23; color:#9aa4af; }
  .harper-hint-icon { background:#3a2f0b; color:#f2cc60; }
@@ -515,6 +529,60 @@ ${suggestionFeedbackStyles}`
 		: ''
 }
 `,
+	);
+}
+
+/** One panel for a stretch in a language that is not installed. It is no rule's finding, so
+ * there is nothing to apply, dismiss, disable or report. */
+function unknownLanguagePopup(
+	props: Parameters<typeof SuggestionBox>[0],
+	texts: NonNullable<UnpackedLint['unknown_language']>,
+	refocusClose: () => void,
+) {
+	const { lint } = props.box;
+	const color = lintKindColor(lint.lint_kind);
+	return h(
+		'div',
+		{
+			key: 'harper-unknown-language-popup',
+			className: 'harper-popup fade-in',
+			'harper-popup-hook': popupHook(props, refocusClose),
+		},
+		[
+			styleTag(lint.lint_kind, false),
+			h(
+				'div',
+				{
+					className: 'harper-container harper-single',
+					attributes: { role: 'dialog', 'aria-labelledby': 'harper-kind' },
+				},
+				[
+					h(
+						'div',
+						{
+							id: 'harper-kind',
+							className: 'harper-kind',
+							style: { borderBottom: `2px ${lintKindLineStyle(lint.lint_kind)} ${color}` },
+						},
+						lint.lint_kind_pretty,
+					),
+					h('div', { className: 'harper-body', innerHTML: lint.message_html }, []),
+					h('div', { className: 'harper-actions' }, [
+						h(
+							'a',
+							{
+								className: 'harper-btn harper-list-link',
+								href: texts.list_url,
+								target: '_blank',
+								rel: 'noreferrer',
+							},
+							texts.list,
+						),
+					]),
+					listFooter(props, refocusClose, texts.settings),
+				],
+			),
+		],
 	);
 }
 
@@ -557,6 +625,9 @@ export default function SuggestionBox(props: {
 			?.catch(console.error)
 			.finally(() => close());
 	};
+	if (box.lint.unknown_language) {
+		return unknownLanguagePopup(props, box.lint.unknown_language, refocusClose);
+	}
 	const onKeyDown = (event: KeyboardEvent) => {
 		const target = event.target as HTMLElement;
 		const root = event.currentTarget as HTMLElement;

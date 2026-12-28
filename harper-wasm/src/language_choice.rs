@@ -2,7 +2,7 @@
 //! is in. Structured values cross the boundary as JSON, and every position is an offset in
 //! characters (code points), not in the UTF-16 units of JavaScript strings.
 
-use harper_core::language_choice::{self, Evidence, Hints, Sentence};
+use harper_core::language_choice::{self, Decision, Evidence, Hints, Sentence};
 use harper_plugin_api::{PluginLint, UnknownWords};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -42,6 +42,28 @@ pub fn language_explained(english: &str, evidence: &str) -> Result<bool, String>
     ))
 }
 
+/// Whether the text is in a language that is not installed. `english` is what English makes of the
+/// text [`language_without_code`], `evidence` as in [`language_explained`], `surroundings` whether
+/// the text around it is unexplained.
+#[wasm_bindgen]
+pub fn language_unexplained(
+    english: &str,
+    evidence: &str,
+    surroundings: bool,
+) -> Result<bool, String> {
+    Ok(language_choice::unexplained(
+        read(english)?,
+        &read::<Vec<(String, Evidence)>>(evidence)?,
+        surroundings,
+    ))
+}
+
+/// The text with options, paths, identifiers and the like replaced by spaces, offsets unchanged.
+#[wasm_bindgen]
+pub fn language_without_code(text: &str) -> String {
+    language_choice::without_code(text)
+}
+
 /// Whether a language that was not a candidate is the answer for a text nothing explains.
 #[wasm_bindgen]
 pub fn language_accounts_for(evidence: &str) -> Result<bool, String> {
@@ -64,13 +86,14 @@ pub fn language_choose(
     ))
 }
 
-/// Joins sentences of one language into `[{start, end, language}]` covering `length` characters.
+/// Joins sentences of one language into `[{start, end, language, unexplained}]` covering `length`
+/// characters. `decisions` holds `{language, unexplained}` of each sentence.
 #[wasm_bindgen]
-pub fn language_runs(length: usize, sentences: &str, languages: &str) -> Result<String, String> {
+pub fn language_runs(length: usize, sentences: &str, decisions: &str) -> Result<String, String> {
     Ok(write(&language_choice::runs(
         length,
         &read::<Vec<Sentence>>(sentences)?,
-        &read::<Vec<String>>(languages)?,
+        &read::<Vec<Decision>>(decisions)?,
     )))
 }
 

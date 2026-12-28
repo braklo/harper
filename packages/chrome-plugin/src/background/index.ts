@@ -9,7 +9,13 @@ import {
 	PluginLinter,
 	unpackWeirpackBytes,
 } from 'harper.js';
-import { SuggestionAction, type UnpackedLintGroups, unpackLint } from 'lint-framework';
+import {
+	SuggestionAction,
+	UNKNOWN_LANGUAGE_KIND,
+	type UnpackedLint,
+	type UnpackedLintGroups,
+	unpackLint,
+} from 'lint-framework';
 import { readBundleIndex } from '../bundledPlugins';
 import type { PopupState } from '../PopupState';
 import { getPluginSource, listPlugins } from '../pluginStore';
@@ -78,12 +84,14 @@ import {
 	type UnitResponse,
 	type WeirpackMeta,
 } from '../protocol';
+import { LANGUAGE_LIST_URL, unknownLanguageTexts } from '../unknownLanguageTexts';
 import {
-	type LanguageLints,
+	type Checked,
 	type LinterSource,
 	languageAtCursor,
 	lintAuto,
 	lintFixed,
+	type UnknownStretch,
 } from './autoLanguage';
 import { detectBrowserDialect } from './detectDialect';
 
@@ -405,7 +413,8 @@ async function handleLint(
 	const isolateEnglish = req.options?.isolateEnglish === true || (await getIsolateEnglish());
 	const options = { ...req.options, isolateEnglish };
 	const unpackedBySource: UnpackedLintGroups = {};
-	for (const part of await lintByLanguage(req.text, options)) {
+	const checked = await lintByLanguage(req.text, options);
+	for (const part of checked.parts) {
 		const labels = part.language === language ? ruleLabels : await getSideRuleLabels(part.language);
 		for (const [source, lints] of Object.entries(part.lints)) {
 			const unpacked = await Promise.all(
@@ -427,23 +436,45 @@ async function handleLint(
 			unpackedBySource[source] = [...(unpackedBySource[source] ?? []), ...unpacked];
 		}
 	}
+	if (checked.unknown.length > 0) {
+		unpackedBySource[UNKNOWN_LANGUAGE_KIND] = checked.unknown.map((stretch) =>
+			unknownLanguageLint(req.text, stretch),
+		);
+	}
 	return { kind: 'lints', lints: unpackedBySource };
+}
+
+/** Says once, for a whole stretch of text, that no installed language can check it. */
+function unknownLanguageLint(text: string, { start, end }: UnknownStretch): UnpackedLint {
+	const texts = unknownLanguageTexts();
+	return {
+		span: { start, end },
+		message_html: `<p>${texts['unknownLanguage.body']}</p>`,
+		problem_text: text.slice(start, end),
+		lint_kind: UNKNOWN_LANGUAGE_KIND as UnpackedLint['lint_kind'],
+		lint_kind_pretty: texts['unknownLanguage.title'],
+		suggestions: [],
+		context_hash: `unknown-language:${start}:${end}`,
+		source: text,
+		unknown_language: {
+			list: texts['unknownLanguage.list'],
+			list_url: LANGUAGE_LIST_URL,
+			settings: texts['unknownLanguage.settings'],
+		},
+	};
 }
 
 /** The lints of `text`, by the linter they come from: one, unless the language is not simply the
  * set one. */
-async function lintByLanguage(text: string, options: LintOptions): Promise<LanguageLints[]> {
-	// With English only there is no other language.
-	if ((await listPlugins()).length > 0) {
-		if (await getAutoLanguage()) {
-			return lintAuto(linterSource, text, language, options);
-		}
-		const other = await getOtherLanguageText();
-		if (other !== 'check') {
-			return lintFixed(linterSource, text, language, other, options);
-		}
+async function lintByLanguage(text: string, options: LintOptions): Promise<Checked> {
+	// Without a plugin there is only English to check in, but text in another language is still
+	// worth telling apart.
+	const installed = (await listPlugins()).length > 0;
+	if (installed && (await getAutoLanguage())) {
+		return lintAuto(linterSource, text, language, options);
 	}
-	return [{ language, linter, lints: await linter.organizedLints(text, options) }];
+	const other = installed ? await getOtherLanguageText() : 'check';
+	return lintFixed(linterSource, text, language, other, options);
 }
 
 async function getAutoLanguage(): Promise<boolean> {

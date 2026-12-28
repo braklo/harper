@@ -24,7 +24,12 @@ import {
 	isGoogleDocsSource,
 	isGoogleDocsSourceSyncing,
 } from './googleDocsAdapter';
-import { type LintKind, lintKindColor } from './lintKindColor';
+import {
+	type LintKind,
+	lintKindBackground,
+	lintKindColor,
+	lintKindLineStyle,
+} from './lintKindColor';
 import RenderBox, { FIXED_FRAME_MARKER_ID, type FixedFrame } from './RenderBox';
 import type SourceElement from './SourceElement';
 import type { UnpackedLint } from './unpackLint';
@@ -44,8 +49,8 @@ export default class Highlights {
 	/** Used for CSS highlight API */
 	private insertHighlightStyle(tag: string, lint: UnpackedLint) {
 		const color = lintKindColor(lint.lint_kind);
-		const textDecor = `underline ${color} solid 2px`;
-		const backgroundColor = `${color}22`;
+		const textDecor = `underline ${color} ${lintKindLineStyle(lint.lint_kind)} 2px`;
+		const backgroundColor = lintKindBackground(lint.lint_kind);
 
 		const styleId = `harper-highlight-style-${lint.lint_kind}`;
 		// Check for our own element rather than the id: edited content can carry an element with the
@@ -253,8 +258,8 @@ export default class Highlights {
 						width: `${box.width / scale.x}px`,
 						height: `${box.height / scale.y}px`,
 						pointerEvents: 'none',
-						borderBottom: `2px solid ${lintKindColor(box.lint.lint_kind)}`,
-						backgroundColor: `${lintKindColor(box.lint.lint_kind)}22`,
+						borderBottom: `2px ${lintKindLineStyle(box.lint.lint_kind)} ${lintKindColor(box.lint.lint_kind)}`,
+						backgroundColor: lintKindBackground(box.lint.lint_kind),
 					},
 					id: 'harper-highlight',
 					attributes: {

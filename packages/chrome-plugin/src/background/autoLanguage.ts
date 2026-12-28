@@ -33,6 +33,47 @@ export interface LanguageLints {
 	lints: Record<string, Lint[]>;
 }
 
+/** A stretch of text in a language that is not installed, in UTF-16 units. */
+export interface UnknownStretch {
+	start: number;
+	end: number;
+}
+
+export interface Checked {
+	parts: LanguageLints[];
+	/** Where the text is in a language that is not installed. Nothing is reported there. */
+	unknown: UnknownStretch[];
+}
+
+/** The unexplained runs of `text` without the blank space around them. */
+function unknownStretches(text: string, runs: LanguageRun[]): UnknownStretch[] {
+	const chars = [...text];
+	return runs
+		.filter((run) => run.unexplained)
+		.map((run) => {
+			const part = chars.slice(run.start, run.end).join('');
+			const start = chars.slice(0, run.start).join('').length;
+			return {
+				start: start + part.length - part.trimStart().length,
+				end: start + part.trimEnd().length,
+			};
+		})
+		.filter((stretch) => stretch.end > stretch.start);
+}
+
+/** Drop the lints that start where the language is not installed. */
+async function outsideUnknown(
+	groups: Record<string, Lint[]>,
+	text: string,
+	runs: LanguageRun[],
+): Promise<Record<string, Lint[]>> {
+	if (!runs.some((run) => run.unexplained)) return groups;
+	return filterLints(groups, (lint) => {
+		const position = toCharacters(text, lint.span().start);
+		return !runs.some((run) => run.unexplained && position >= run.start && position < run.end);
+	});
+}
+
 function choiceFor(source: LinterSource): LanguageChoice {
 	const plugin = async (language: string) => {
 		const linter = await source.linter(language);
@@ -104,18 +145,35 @@ export async function lintAuto(
 	text: string,
 	fallback: string,
 	options: LintOptions,
-): Promise<LanguageLints[]> {
+): Promise<Checked> {
 	const runs = await choiceFor(source).languagesOf(text, fallback);
-	const out: LanguageLints[] = [];
-	for (const language of new Set(runs.map((run) => run.language))) {
+	const known = runs.filter((run) => !run.unexplained);
+	const parts: LanguageLints[] = [];
+	for (const language of new Set(known.map((run) => run.language))) {
 		const linter = await source.linter(language);
-		const lints = await filterLints(
-			await linter.organizedLints(text, options),
-			(lint) => languageAt(runs, toCharacters(text, lint.span().start)) === language,
-		);
-		out.push({ language, linter, lints });
+		const lints = await filterLints(await linter.organizedLints(text, options), (lint) => {
+			const position = toCharacters(text, lint.span().start);
+			return languageAt(known, position) === language;
+		});
+		parts.push({ language, linter, lints });
 	}
-	return out;
+	return { parts, unknown: unknownStretches(text, runs) };
+}
+
+/** The runs of `text`, or none when nothing in it can be in a language that is not installed. */
+async function runsIfUnexplained(
+	source: LinterSource,
+	text: string,
+	language: string,
+): Promise<LanguageRun[]> {
+	try {
+		const choice = choiceFor(source);
+		return (await choice.mayBeUnexplained(text)) ? await choice.languagesOf(text, language) : [];
+	} catch (err) {
+		// The text is still checked in the set language.
+		console.error('Failed to tell the language of the text:', err);
+		return [];
+	}
 }
 
 /** Lint `text` in the set language, doing with text in another language what the user chose. */
@@ -123,14 +181,21 @@ export async function lintFixed(
 	source: LinterSource,
 	text: string,
 	language: string,
-	other: Exclude<OtherLanguageText, 'check'>,
+	other: OtherLanguageText,
 	options: LintOptions,
-): Promise<LanguageLints[]> {
-	const choice = choiceFor(source);
-	const runs = await choice.languagesOf(text, language);
+): Promise<Checked> {
 	const linter = await source.linter(language);
 	let lints = await linter.organizedLints(text, options);
 
+	if (other === 'check') {
+		const runs = await runsIfUnexplained(source, text, language);
+		lints = await outsideUnknown(lints, text, runs);
+		return { parts: [{ language, linter, lints }], unknown: unknownStretches(text, runs) };
+	}
+
+	const choice = choiceFor(source);
+	const runs = await choice.languagesOf(text, language);
+	lints = await outsideUnknown(lints, text, runs);
 	if (other === 'skip') {
 		lints = await filterLints(
 			lints,
@@ -162,5 +227,5 @@ export async function lintFixed(
 		});
 	}
 
-	return [{ language, linter, lints }];
+	return { parts: [{ language, linter, lints }], unknown: unknownStretches(text, runs) };
 }
