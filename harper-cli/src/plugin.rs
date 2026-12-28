@@ -1,12 +1,14 @@
 //! Language plugin support for `harper-cli`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use harper_core::Token;
+use harper_core::language_choice::Run;
 use harper_core::linting::Lint;
 use harper_core::parsers::Parser;
+use harper_core::spell::Dictionary;
 
 /// Harper's parser for an input that a language plugin lints, saying that the text is not
 /// English. The document then only gives the text and where its prose is, without running the
@@ -76,9 +78,10 @@ mod imp {
     use std::sync::{Arc, Mutex};
 
     use anyhow::{Context, anyhow, bail};
+    use harper_core::language_choice::languages_of;
     use harper_plugin_api::{LintRequest, PluginConfig, plugin_to_lint};
     use harper_plugin_host::{
-        LoadedPlugin, PluginHost, default_cache_dir, default_plugin_dir, discover,
+        LoadedPlugin, PluginHost, PluginLanguages, default_cache_dir, default_plugin_dir, discover,
     };
 
     use super::*;
@@ -200,28 +203,43 @@ mod imp {
             self.plugin.info().id.clone()
         }
 
-        /// How sure the plugin is that `text` is in its language (0 to 1). `english_ratio` is the
-        /// share of the words of `text` that Harper's English dictionary knows.
-        fn confidence(&self, text: &str, english_ratio: Option<f32>) -> f32 {
-            self.plugin
-                .detect_with_ratio(text, english_ratio)
-                .ok()
-                .flatten()
-                .unwrap_or(0.0)
-        }
-
-        /// The most confident of `plugins` for `text`, if any is at least 50 % sure.
-        pub fn best_for<'a>(plugins: &'a [Self], text: &str) -> Option<&'a Self> {
-            // The start of a document says enough.
-            let sample: String = text.chars().take(4000).collect();
-            // The same for every plugin, so it is worked out once.
-            let english_ratio = harper_plugin_host::english_ratio(&sample);
-            plugins
+        /// The stretches of `prose` by language among `plugins` and English, as the rules of
+        /// `harper-core` decide them. `fallback` is the language to assume for a text too short
+        /// to tell; `file_words` are the words of this file's dictionaries per language.
+        pub fn runs<D: Dictionary>(
+            plugins: &[Self],
+            prose: &str,
+            fallback: &str,
+            english: &D,
+            file_words: &HashMap<String, Vec<String>>,
+        ) -> Vec<Run> {
+            let user_words = plugins
                 .iter()
-                .map(|p| (p, p.confidence(&sample, english_ratio)))
-                .filter(|(_, c)| *c >= 0.5)
-                .max_by(|a, b| a.1.total_cmp(&b.1))
-                .map(|(p, _)| p)
+                .map(|p| {
+                    let id = p.id();
+                    let mut words = p
+                        .user_words
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone();
+                    words.extend(file_words.get(&id).into_iter().flatten().cloned());
+                    (id, words)
+                })
+                .collect();
+            let fallback = plugins
+                .iter()
+                .find(|p| p.plugin.info().answers_to(fallback))
+                .map(Self::id)
+                .unwrap_or_else(|| fallback.to_owned());
+            let mut languages = PluginLanguages {
+                plugins: plugins
+                    .iter()
+                    .map(|p| (p.id(), p.plugin.as_ref()))
+                    .collect(),
+                english,
+                user_words: &user_words,
+            };
+            languages_of(prose, &fallback, None, &mut languages)
         }
 
         /// Calls `f` with every word in the plugin's dictionary. An error if the plugin cannot
@@ -428,6 +446,8 @@ mod imp {
 }
 
 #[cfg(feature = "plugins")]
+pub use harper_plugin_host::prose_of;
+#[cfg(feature = "plugins")]
 pub use imp::{PluginLinter, run};
 
 #[cfg(not(feature = "plugins"))]
@@ -453,8 +473,14 @@ mod stub {
             String::new()
         }
 
-        pub fn best_for<'a>(_plugins: &'a [Self], _text: &str) -> Option<&'a Self> {
-            None
+        pub fn runs<D: Dictionary>(
+            _plugins: &[Self],
+            _prose: &str,
+            _fallback: &str,
+            _english: &D,
+            _file_words: &HashMap<String, Vec<String>>,
+        ) -> Vec<Run> {
+            Vec::new()
         }
 
         pub fn set_user_words(&self, _words: Vec<String>) -> Result<()> {
@@ -500,3 +526,9 @@ mod stub {
 
 #[cfg(not(feature = "plugins"))]
 pub use stub::{PluginLinter, run};
+
+/// Without plugins nothing but English can be told apart, so the text is as good as it is.
+#[cfg(not(feature = "plugins"))]
+pub fn prose_of(source: &[char], _tokens: &[harper_core::Token]) -> String {
+    source.iter().collect()
+}

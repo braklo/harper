@@ -10,9 +10,11 @@
 //! ```
 
 mod dir;
+mod languages;
 mod plugin;
 
 pub use dir::{default_cache_dir, default_plugin_dir, discover, message_language_from_env};
+pub use languages::{PluginLanguages, prose_of};
 pub use plugin::{LoadedPlugin, PluginHost, english_ratio};
 
 #[derive(Debug, thiserror::Error)]

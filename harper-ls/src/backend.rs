@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::OpenOptions;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -6,14 +6,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::config::Config;
-use crate::document_state::DocumentState;
+use crate::document_state::{DocumentState, Mixed};
 use crate::ignored_lints_io::{load_ignored_lints, save_ignored_lints};
 use crate::io_utils::fileify_path;
-use crate::plugins::{NotEnglish, PluginRegistry, choose_language, plugin_format};
+use crate::plugins::{
+    AutoInput, NotEnglish, PluginRegistry, configured_language as language_id_of, main_language,
+    plugin_format, prose_of,
+};
 use anyhow::{Context, Result, anyhow};
 use futures::future::join;
 use harper_asciidoc::AsciidocParser;
 use harper_comments::{CommentParser, comment_regions};
+use harper_core::language_choice::Run;
 use harper_core::linting::{FlatConfig, LintGroup};
 use harper_core::parsers::{
     CollapseIdentifiers, IsolateEnglish, Markdown, MarkdownOptions, OrgMode, Parser, PlainEnglish,
@@ -313,6 +317,51 @@ impl Backend {
         Ok(())
     }
 
+    /// The stretches of a document by language, for `language: auto`. `None` when the document
+    /// holds no prose that could say: a file of a kind only English is checked in.
+    #[allow(clippy::too_many_arguments)]
+    async fn language_runs(
+        &self,
+        uri: &Uri,
+        text: &str,
+        language_id: &str,
+        markdown_options: MarkdownOptions,
+        fallback: &str,
+        previous: Option<String>,
+        plugin_dir: &Path,
+    ) -> Result<Option<Vec<Run>>> {
+        let parser: Box<dyn Parser> = match plugin_format(language_id) {
+            Some("markdown") => Box::new(Markdown::new(markdown_options)),
+            Some("org") => Box::new(OrgMode::default()),
+            Some("typst") => Box::new(Typst),
+            Some(_) => Box::new(PlainEnglish),
+            None => match region_parser(language_id, markdown_options) {
+                Some(parser) => parser,
+                None => return Ok(None),
+            },
+        };
+        let document = Document::new_curated(text, &parser);
+        let prose = prose_of(document.get_source(), document.get_tokens());
+
+        let english = self.generate_file_dictionary(uri, "en").await?;
+        let mut user_words = HashMap::new();
+        for id in self.plugins.ids(plugin_dir) {
+            let words = self.collect_user_words(uri, &id).await;
+            user_words.insert(id, words);
+        }
+
+        Ok(Some(self.plugins.runs(
+            &prose,
+            AutoInput {
+                fallback,
+                previous,
+                english: &english,
+                user_words: &user_words,
+                plugin_dir,
+            },
+        )))
+    }
+
     async fn generate_global_dictionary(&self, language: &str) -> Result<MergedDictionary> {
         let mut dict = MergedDictionary::new();
         dict.add_dictionary(FstDictionary::curated());
@@ -426,44 +475,83 @@ impl Backend {
 
         let ignored_lints = self.load_ignored_lints(uri).await.unwrap_or_default();
 
-        // What the language is guessed from: the text of a prose document, the comments of a
-        // source file, the text between the markup of TeX, HTML, ...
-        let effective_id = language_id.or(doc_lock.get(uri).and_then(|d| d.language_id.as_deref()));
-        let detection_text = if configured_language == "auto" {
-            effective_id
-                .filter(|id| plugin_format(id).is_none())
-                .and_then(|id| region_parser(id, markdown_options))
-                .map(|parser| {
-                    let document = Document::new_curated(text, &parser);
-                    let source = document.get_source();
-                    comment_regions(&document)
-                        .into_iter()
-                        .map(|(start, end)| source[start..end].iter().collect::<String>())
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                })
+        let previous = doc_lock.get(uri).map(|d| d.language.clone());
+        let effective_id = language_id
+            .map(str::to_owned)
+            .or_else(|| doc_lock.get(uri).and_then(|d| d.language_id.clone()));
+        let runs = if configured_language == "auto" {
+            match &effective_id {
+                Some(id) => {
+                    self.language_runs(
+                        uri,
+                        text,
+                        id,
+                        markdown_options,
+                        &fallback_language,
+                        previous.clone(),
+                        &plugin_dir,
+                    )
+                    .await?
+                }
+                None => None,
+            }
         } else {
             None
         };
-        let language = choose_language(
-            &self.plugins,
-            &configured_language,
-            &fallback_language,
-            detection_text.is_some() || effective_id.is_some_and(|id| plugin_format(id).is_some()),
-            detection_text.as_deref().unwrap_or(text),
-            doc_lock.get(uri).map(|d| d.language.clone()),
-            &plugin_dir,
-        );
-
-        let dict = Arc::new(
-            self.generate_file_dictionary(uri, &language)
-                .await
-                .context("Unable to generate the file dictionary.")?,
-        );
+        let language = match &runs {
+            // Not prose (or nothing that says): as before, else English.
+            None if configured_language == "auto" => {
+                previous.clone().unwrap_or_else(|| "en".to_owned())
+            }
+            None => language_id_of(&self.plugins, &configured_language, &plugin_dir),
+            Some(runs) => {
+                let fallback = language_id_of(&self.plugins, &fallback_language, &plugin_dir);
+                main_language(runs, previous.as_deref(), &fallback)
+            }
+        };
+        // The other languages of a document in more than one.
+        let present: BTreeSet<String> = runs
+            .iter()
+            .flatten()
+            .map(|run| run.language.clone())
+            .collect();
+        let runs = runs.filter(|_| present.len() > 1);
+        if let Some(runs) = &runs {
+            info!(
+                "Languages of {}: {}",
+                uri.as_str(),
+                runs.iter()
+                    .map(|r| format!("{} {}..{}", r.language, r.start, r.end))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        } else if configured_language == "auto" && previous.as_ref() != Some(&language) {
+            info!("Language of {}: {language}", uri.as_str());
+        }
 
         // Documents in a plugin language are linted by the plugin; building the English linter
         // for them would only waste time and memory.
-        let is_english = language == "en";
+        let is_english = match &runs {
+            Some(_) => present.contains("en"),
+            None => language == "en",
+        };
+        let dictionary_language = if is_english { "en" } else { language.as_str() };
+
+        let mut dict = self
+            .generate_file_dictionary(uri, dictionary_language)
+            .await
+            .context("Unable to generate the file dictionary.")?;
+        // A word added to this file's dictionary counts in whichever of its languages.
+        for other in present.iter().filter(|_| runs.is_some()) {
+            if other != dictionary_language {
+                dict.add_dictionary(Arc::new(
+                    self.load_file_dictionary(uri, other)
+                        .await
+                        .context("Unable to load the file dictionary.")?,
+                ));
+            }
+        }
+        let dict = Arc::new(dict);
 
         let doc_state = doc_lock.entry(uri.clone()).or_insert_with(|| {
             info!("Constructing new LintGroup for new document.");
@@ -502,49 +590,69 @@ impl Backend {
         };
 
         doc_state.plugin = None;
+        doc_state.mixed = None;
         // Prose goes to the plugin whole. Of anything else (source code, TeX, HTML, a commit
         // message) Harper's own parser finds the text, and the plugin is told where it is.
         let comment_parser = CommentParser::new_from_language_id(language_id, markdown_options);
         let whole_format = plugin_format(language_id);
-        if !is_english {
+        let plugin_languages: Vec<String> = match &runs {
+            Some(_) => present.iter().filter(|l| *l != "en").cloned().collect(),
+            None if language != "en" => vec![language.clone()],
+            None => Vec::new(),
+        };
+        if !plugin_languages.is_empty() {
             let format = whole_format
                 .or_else(|| region_parser(language_id, markdown_options).map(|_| "plain"));
-            let linter = match format {
+            let mut linters = Vec::new();
+            match format {
                 Some(format) => {
-                    let mut user_words = self.collect_user_words(uri, &language).await;
                     // Names from the code are not misspellings in the comments next to them.
-                    if let Some(ident_dict) = comment_parser.as_ref().and_then(|p| {
-                        p.create_ident_dict(&Arc::new(text.chars().collect::<Vec<_>>()))
-                    }) {
-                        user_words.extend(
-                            ident_dict
-                                .words_iter()
-                                .map(|w| w.iter().collect::<String>()),
+                    let names: Vec<String> = comment_parser
+                        .as_ref()
+                        .and_then(|p| {
+                            p.create_ident_dict(&Arc::new(text.chars().collect::<Vec<_>>()))
+                        })
+                        .map(|dict| {
+                            dict.words_iter()
+                                .map(|w| w.iter().collect::<String>())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    for plugin_language in &plugin_languages {
+                        let mut user_words = self.collect_user_words(uri, plugin_language).await;
+                        user_words.extend(names.iter().cloned());
+                        let linter = self.plugins.linter_for(
+                            plugin_language,
+                            &plugin_dir,
+                            format,
+                            &lint_config,
+                            user_words,
+                            &[
+                                plugin_dialect.as_deref().unwrap_or_default(),
+                                &configured_language,
+                            ],
                         );
+                        if let Some(linter) = linter {
+                            linters.push((plugin_language.clone(), linter));
+                        }
                     }
-                    self.plugins.linter_for(
-                        &language,
-                        &plugin_dir,
-                        format,
-                        &lint_config,
-                        user_words,
-                        &[
-                            plugin_dialect.as_deref().unwrap_or_default(),
-                            &configured_language,
-                        ],
-                    )
                 }
-                None => {
-                    warn!("Plugin languages cannot lint `{language_id}` documents.");
-                    None
+                None => warn!("Plugin languages cannot lint `{language_id}` documents."),
+            }
+            match runs {
+                Some(runs) => {
+                    doc_state.mixed = Some(Mixed {
+                        runs,
+                        plugins: linters,
+                    });
                 }
-            };
-            match linter {
-                Some(linter) => doc_state.plugin = Some(linter),
-                None => {
-                    doc_lock.remove(uri);
-                    return Ok(());
-                }
+                None => match linters.pop() {
+                    Some((_, linter)) => doc_state.plugin = Some(linter),
+                    None => {
+                        doc_lock.remove(uri);
+                        return Ok(());
+                    }
+                },
             }
         }
 
@@ -561,7 +669,12 @@ impl Backend {
                 info!("Constructing new linter because of modified ident dictionary.");
                 doc_state.ident_dict = new_dict.clone();
 
-                let language = doc_state.language.clone();
+                // The dictionary of the English linter, also in a document mostly in
+                // another language.
+                let language = match &doc_state.mixed {
+                    Some(_) => "en".to_owned(),
+                    None => doc_state.language.clone(),
+                };
                 let mut merged = backend.generate_file_dictionary(uri, &language).await?;
                 merged.add_dictionary(new_dict);
                 let merged = Arc::new(merged);
@@ -651,14 +764,14 @@ impl Backend {
                     doc_state.document = Document::new(text, &parser, &doc_state.dict);
                     if whole_format.is_none() {
                         let regions = comment_regions(&doc_state.document);
-                        doc_state.plugin = doc_state.plugin.take().map(|p| p.with_regions(regions));
+                        doc_state.limit_plugins(&regions);
                     }
                 } else {
                     // Ensures that existing lints are cleared when we stop linting the file.
                     // Otherwise, prior lints will remain, and they will quickly fall out of sync
                     // with the document when it is edited.
                     doc_state.document = Document::default();
-                    doc_state.plugin = doc_state.plugin.take().map(|p| p.with_regions(Vec::new()));
+                    doc_state.limit_plugins(&[]);
                 }
             }
         }

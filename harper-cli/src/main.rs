@@ -93,10 +93,12 @@ enum Args {
         file_dict_path: PathBuf,
         /// Check text in another language, using the plugin `harper-<LANGUAGE>.wasm` from the
         /// plugin directory (see `harper-cli plugin list`). The default, `en`, is built in.
-        /// `auto` picks, for each input, the installed plugin that recognizes its language,
-        /// and English if none does.
+        /// `auto` decides sentence by sentence among English and the installed plugins.
         #[arg(long, value_name = "LANGUAGE")]
         language: Option<String>,
+        /// With `--language auto`, the language to assume for text too short to tell.
+        #[arg(long, value_name = "LANGUAGE", default_value = "en")]
+        fallback_language: String,
         /// Path to a language plugin (`.wasm`) to use instead of looking one up by language.
         #[arg(long, value_name = "PLUGIN", value_hint = ValueHint::FilePath)]
         plugin: Option<PathBuf>,
@@ -339,6 +341,7 @@ fn main() -> anyhow::Result<()> {
             format,
             quiet,
             no_parallel,
+            fallback_language,
         } => {
             // Not an English dialect: perhaps the name of another language or of one of its
             // dialects (`--dialect german`, as the multilingual build took it), which a language
@@ -365,7 +368,7 @@ fn main() -> anyhow::Result<()> {
                         _ => Ok(p),
                     })
                     .collect::<anyhow::Result<Vec<_>>>()?;
-                LanguageChoice::Auto(plugins)
+                LanguageChoice::Auto(plugins, fallback_language)
             } else {
                 match plugin::PluginLinter::load(language.as_deref(), plugin.as_deref())? {
                     Some(plugin) => LanguageChoice::Plugin(match &plugin_dialect {
