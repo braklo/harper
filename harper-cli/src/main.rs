@@ -96,9 +96,11 @@ enum Args {
         /// `auto` decides sentence by sentence among English and the installed plugins.
         #[arg(long, value_name = "LANGUAGE")]
         language: Option<String>,
-        /// With `--language auto`, the language to assume for text too short to tell.
-        #[arg(long, value_name = "LANGUAGE", default_value = "en")]
-        fallback_language: String,
+        /// With `--language auto`, the language to assume for text too short to tell. The
+        /// default is the system language (`LC_ALL`, `LC_MESSAGES`, `LANG`) if a plugin is
+        /// installed for it, else `en`.
+        #[arg(long, value_name = "LANGUAGE")]
+        fallback_language: Option<String>,
         /// Path to a language plugin (`.wasm`) to use instead of looking one up by language.
         #[arg(long, value_name = "PLUGIN", value_hint = ValueHint::FilePath)]
         plugin: Option<PathBuf>,
@@ -368,7 +370,11 @@ fn main() -> anyhow::Result<()> {
                         _ => Ok(p),
                     })
                     .collect::<anyhow::Result<Vec<_>>>()?;
-                LanguageChoice::Auto(plugins, fallback_language)
+                let fallback = plugin::PluginLinter::fallback_language(
+                    &plugins,
+                    fallback_language.as_deref(),
+                )?;
+                LanguageChoice::Auto(plugins, fallback)
             } else {
                 match plugin::PluginLinter::load(language.as_deref(), plugin.as_deref())? {
                     Some(plugin) => LanguageChoice::Plugin(match &plugin_dialect {

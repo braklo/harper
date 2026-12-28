@@ -78,10 +78,11 @@ mod imp {
     use std::sync::{Arc, Mutex};
 
     use anyhow::{Context, anyhow, bail};
-    use harper_core::language_choice::languages_of;
+    use harper_core::language_choice::{ENGLISH, languages_of};
     use harper_plugin_api::{LintRequest, PluginConfig, plugin_to_lint};
     use harper_plugin_host::{
         LoadedPlugin, PluginHost, PluginLanguages, default_cache_dir, default_plugin_dir, discover,
+        message_language_from_env,
     };
 
     use super::*;
@@ -203,9 +204,34 @@ mod imp {
             self.plugin.info().id.clone()
         }
 
+        /// The language `--language auto` assumes for a text too short to tell, as `en` or
+        /// the id of one of `plugins`: the one `asked` for, else the system language when a
+        /// plugin answers to it, else English.
+        pub fn fallback_language(plugins: &[Self], asked: Option<&str>) -> Result<String> {
+            let id_of = |name: &str| {
+                if name == ENGLISH {
+                    return Some(ENGLISH.to_owned());
+                }
+                plugins
+                    .iter()
+                    .find(|p| p.plugin.info().answers_to(name))
+                    .map(Self::id)
+            };
+            if let Some(name) = asked {
+                return id_of(name).ok_or_else(|| {
+                    anyhow!("no language plugin for the fallback language `{name}`")
+                });
+            }
+            // `sk-SK` as a whole (a plugin may answer to it as a dialect), then `sk`.
+            Ok(message_language_from_env()
+                .and_then(|tag| {
+                    id_of(&tag).or_else(|| id_of(tag.split('-').next().unwrap_or_default()))
+                })
+                .unwrap_or_else(|| ENGLISH.to_owned()))
+        }
+
         /// The stretches of `prose` by language among `plugins` and English, as the rules of
-        /// `harper-core` decide them. `fallback` is the language to assume for a text too short
-        /// to tell; `file_words` are the words of this file's dictionaries per language.
+        /// `harper-core` decide them. `fallback` is what [`Self::fallback_language`] returned; `file_words` are the words of this file's dictionaries per language.
         pub fn runs<D: Dictionary>(
             plugins: &[Self],
             prose: &str,
@@ -226,11 +252,6 @@ mod imp {
                     (id, words)
                 })
                 .collect();
-            let fallback = plugins
-                .iter()
-                .find(|p| p.plugin.info().answers_to(fallback))
-                .map(Self::id)
-                .unwrap_or_else(|| fallback.to_owned());
             let mut languages = PluginLanguages {
                 plugins: plugins
                     .iter()
@@ -239,7 +260,7 @@ mod imp {
                 english,
                 user_words: &user_words,
             };
-            languages_of(prose, &fallback, None, &mut languages)
+            languages_of(prose, fallback, None, &mut languages)
         }
 
         /// Calls `f` with every word in the plugin's dictionary. An error if the plugin cannot
@@ -335,7 +356,7 @@ mod imp {
             req.config = config;
             req.user_words = Some(user_words);
             req.dialect = self.dialect.clone();
-            req.message_language = harper_plugin_host::message_language_from_env();
+            req.message_language = message_language_from_env();
             if let Some(regions) = regions {
                 req.regions = Some(
                     regions
@@ -471,6 +492,10 @@ mod stub {
 
         pub fn id(&self) -> String {
             String::new()
+        }
+
+        pub fn fallback_language(_plugins: &[Self], _asked: Option<&str>) -> Result<String> {
+            Ok("en".to_owned())
         }
 
         pub fn runs<D: Dictionary>(

@@ -279,3 +279,37 @@ fn a_files_own_words_reach_that_file_only() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Without `--fallback-language` a short text is taken to be in the system language, when a
+/// plugin is installed for it.
+#[test]
+fn auto_assumes_the_system_language_for_short_text() {
+    let Some(wasm) = build_echo() else { return };
+    let dir = std::env::temp_dir().join(format!("harper-cli-fallback-{}", std::process::id()));
+    let plugins = dir.join("harper/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::copy(&wasm, plugins.join("harper-xx.wasm")).unwrap();
+
+    // English knows every word, so only the fallback makes it Echo's, whose rule is `Repeat`.
+    let count = |locale: &str, extra: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_harper-cli"))
+            .env("XDG_CONFIG_HOME", &dir)
+            .env("LC_ALL", locale)
+            .args(["lint", "--language", "auto", "--format", "json"])
+            .args(extra)
+            .arg("The cat cat.")
+            .output()
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        json[0]["lints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|l| l["rule"] == "Repeat")
+            .count()
+    };
+    assert_eq!(count("xx_XX.UTF-8", &[]), 1);
+    assert_eq!(count("fr_FR.UTF-8", &[]), 0);
+    assert_eq!(count("C", &["--fallback-language", "Echo"]), 1);
+    std::fs::remove_dir_all(&dir).ok();
+}
