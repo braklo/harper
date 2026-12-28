@@ -1240,7 +1240,11 @@ type BuiltLinter = {
 };
 
 /** A linter for `lang`, set up as the user configured that language. */
-async function buildLinter(lang: string, dialect: Dialect): Promise<BuiltLinter> {
+async function buildLinter(
+	lang: string,
+	dialect: Dialect,
+	created?: (linter: Linter, language: string) => void,
+): Promise<BuiltLinter> {
 	const plugin = lang === 'en' ? null : await getPluginSource(lang);
 	if (lang !== 'en' && plugin == null) {
 		console.warn(`Harper: the language plugin '${lang}' is not installed; using English.`);
@@ -1256,6 +1260,8 @@ async function buildLinter(lang: string, dialect: Dialect): Promise<BuiltLinter>
 			dialect,
 		});
 	}
+
+	created?.(built, lang);
 
 	let labels: Record<string, string> = {};
 	if (built instanceof PluginLinter) {
@@ -1281,7 +1287,13 @@ async function initializeLinter(dialect: Dialect) {
 	}
 	dropSideLinters();
 
-	({ linter, language, ruleLabels } = await buildLinter(language, dialect));
+	ruleLabels = {};
+	// Requests that do not wait for `linterReady` must see the new linter while it is being set up,
+	// not the disposed one.
+	({ ruleLabels } = await buildLinter(language, dialect, (built, lang) => {
+		linter = built;
+		language = lang;
+	}));
 	await showLanguageOnIcon().catch((err) => console.error('Failed to show the language:', err));
 }
 
