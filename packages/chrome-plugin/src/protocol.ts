@@ -13,6 +13,7 @@ export type Request =
 	| GetConfigRequest
 	| GetStructuredConfigRequest
 	| SetConfigRequest
+	| SetRuleEnabledRequest
 	| GetLintDescriptionsRequest
 	| SetDialectRequest
 	| GetDialectRequest
@@ -117,6 +118,13 @@ export type GetStructuredConfigResponse = {
 export type SetConfigRequest = {
 	kind: 'setConfig';
 	config: LintConfig;
+};
+
+export type SetRuleEnabledRequest = {
+	kind: 'setRuleEnabled';
+	ruleId: string;
+	enabled: boolean;
+	contextHash?: string;
 };
 
 export type SetDialectRequest = {

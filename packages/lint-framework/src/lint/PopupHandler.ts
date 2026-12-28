@@ -81,7 +81,11 @@ export default class PopupHandler {
 		openOptions?: () => Promise<void>;
 		addToUserDictionary?: (words: string[]) => Promise<void>;
 		reportError?: (lint: UnpackedLint, ruleId: string) => Promise<void>;
-		setRuleEnabled?: (ruleId: string, enabled: boolean) => Promise<void> | void;
+		setRuleEnabled?: (
+			ruleId: string,
+			enabled: boolean,
+			contextHash?: string,
+		) => Promise<void> | void;
 	};
 
 	constructor(actions: PopupHandler['actions']) {

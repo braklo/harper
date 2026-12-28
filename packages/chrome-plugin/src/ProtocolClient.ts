@@ -86,10 +86,15 @@ export default class ProtocolClient {
 		await chrome.runtime.sendMessage({ kind: 'setConfig', config: lintConfig });
 	}
 
-	public static async setRuleEnabled(ruleId: string, enabled: boolean): Promise<void> {
-		const config = await this.getLintConfig();
-		const nextConfig: LintConfig = { ...config, [ruleId]: enabled };
-		await this.setLintConfig(nextConfig);
+	/** `contextHash` of the finding the rule is changed from: with more than one language in a
+	 * text, the rule is that of the finding's language. */
+	public static async setRuleEnabled(
+		ruleId: string,
+		enabled: boolean,
+		contextHash?: string,
+	): Promise<void> {
+		this.lintCache.clear();
+		await chrome.runtime.sendMessage({ kind: 'setRuleEnabled', ruleId, enabled, contextHash });
 	}
 
 	public static async getLintDescriptions(): Promise<Record<string, string>> {
@@ -114,9 +119,10 @@ export default class ProtocolClient {
 		dialects: PluginDialectInfo[];
 		dialect: string | null;
 	}> {
-		const { language, auto, installed, missing, dialects, dialect } = await chrome.runtime.sendMessage({
-			kind: 'getLanguage',
-		});
+		const { language, auto, installed, missing, dialects, dialect } =
+			await chrome.runtime.sendMessage({
+				kind: 'getLanguage',
+			});
 		return {
 			language,
 			auto: auto === true,

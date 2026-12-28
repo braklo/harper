@@ -44,8 +44,8 @@ const fw = new LintFramework(
 						__SUGGESTION_FEEDBACK__?.includeContext ? lintContext(lint) : undefined,
 					)
 			: undefined,
-		setRuleEnabled: async (ruleId, enabled) => {
-			await ProtocolClient.setRuleEnabled(ruleId, enabled);
+		setRuleEnabled: async (ruleId, enabled, contextHash) => {
+			await ProtocolClient.setRuleEnabled(ruleId, enabled, contextHash);
 			fw.update();
 		},
 	},

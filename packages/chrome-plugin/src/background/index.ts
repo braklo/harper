@@ -76,6 +76,7 @@ import {
 	type SetLanguageRequest,
 	type SetPluginDialectRequest,
 	type SetReviewedRequest,
+	type SetRuleEnabledRequest,
 	type SetUserDictionaryRequest,
 	type SubmitSuggestionActionRequest,
 	type SubmitSuggestionActionResponse,
@@ -302,6 +303,8 @@ function handleRequest(message: Request, sender?: chrome.runtime.MessageSender):
 			return handleGetStructuredConfig();
 		case 'setConfig':
 			return handleSetConfig(message);
+		case 'setRuleEnabled':
+			return handleSetRuleEnabled(message);
 		case 'getLintDescriptions':
 			return handleGetLintDescriptions(message);
 		case 'setDialect':
@@ -607,6 +610,25 @@ async function handleGetStructuredConfig(): Promise<GetStructuredConfigResponse>
 async function handleSetConfig(req: SetConfigRequest): Promise<UnitResponse> {
 	await ensureLinterReady();
 	await setLintConfig(req.config);
+
+	return createUnitResponse();
+}
+
+async function handleSetRuleEnabled(req: SetRuleEnabledRequest): Promise<UnitResponse> {
+	await ensureLinterReady();
+	const lang = lintLanguages.get(req.contextHash ?? '') ?? language;
+	if (lang === language) {
+		await setLintConfig({ ...(await getLintConfig()), [req.ruleId]: req.enabled });
+	} else {
+		const { linter: side } = await getSideLinter(lang);
+		await side.setLintConfig({
+			...(await getLintConfig(side, lang)),
+			[req.ruleId]: req.enabled,
+		});
+		await chrome.storage.local.set({
+			[languageKey('lintConfig', lang)]: await side.getLintConfigAsJSON(),
+		});
+	}
 
 	return createUnitResponse();
 }
