@@ -157,6 +157,36 @@ pub fn lint_one_input(
                     LanguageChoice::Auto(..) => plugins.is_empty() || present(ENGLISH),
                 };
 
+                // Text in a language that is not installed is said once, not word by word.
+                let unexplained: Vec<(usize, usize)> = match language {
+                    LanguageChoice::Plugin(_) => Vec::new(),
+                    LanguageChoice::Auto(..) => spans_of_unexplained(runs.as_deref()),
+                    LanguageChoice::English => {
+                        let prose = prose_of(doc.get_source(), doc.get_tokens());
+                        let ask = |plugins: &[PluginLinter], words: &std::collections::HashMap<String, Vec<String>>| {
+                            spans_of_unexplained(Some(&PluginLinter::runs(
+                                plugins,
+                                &prose,
+                                ENGLISH,
+                                curated_plus_user_dict,
+                                words,
+                            )))
+                        };
+                        // Plugins are only loaded when English alone leaves something.
+                        let alone = ask(&[], &Default::default());
+                        if alone.is_empty() {
+                            alone
+                        } else {
+                            let installed = PluginLinter::load_all()?;
+                            let words = installed
+                                .iter()
+                                .map(|p| (p.id(), file_words_of(&p.id())))
+                                .collect();
+                            ask(&installed, &words)
+                        }
+                    }
+                };
+
                 // Run the linters, getting back a map of rule name -> lints
                 let mut named_lints = BTreeMap::new();
                 if english {
@@ -196,6 +226,21 @@ pub fn lint_one_input(
                             .or_insert_with(Vec::new)
                             .extend(list);
                     }
+                }
+
+                if !unexplained.is_empty() {
+                    for list in named_lints.values_mut() {
+                        list.retain(|lint| {
+                            !unexplained
+                                .iter()
+                                .any(|&(start, end)| (start..end).contains(&lint.span.start))
+                        });
+                    }
+                    eprintln!(
+                        "Note: {}: part of the text is in a language that is not installed and \
+                         was not checked.",
+                        current.plain_path()
+                    );
                 }
 
                 // Lint counts, for brief reporting
@@ -385,4 +430,13 @@ fn collect_spellos(
             *acc.entry(spello).or_insert(0) += 1;
             acc
         })
+}
+
+/// The character ranges of the runs no installed language explains.
+fn spans_of_unexplained(runs: Option<&[Run]>) -> Vec<(usize, usize)> {
+    runs.unwrap_or_default()
+        .iter()
+        .filter(|run| run.unexplained)
+        .map(|run| (run.start, run.end))
+        .collect()
 }

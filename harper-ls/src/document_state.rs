@@ -1,5 +1,5 @@
 use crate::config::{CodeActionConfig, DiagnosticSeverity};
-use crate::diagnostics::{lint_to_code_actions, lints_to_diagnostics};
+use crate::diagnostics::{lint_to_code_actions, lints_to_diagnostics, unexplained_to_diagnostics};
 use crate::plugins::{PluginLinter, keep_language};
 use crate::pos_conv::range_to_span;
 use harper_core::language_choice::{ENGLISH, Run};
@@ -26,6 +26,9 @@ pub struct DocumentState {
     pub plugin: Option<PluginLinter>,
     /// Set when the document is in several languages; `linter` then checks its English parts.
     pub mixed: Option<Mixed>,
+    /// Character ranges in a language that neither English nor an installed plugin explains.
+    /// They get one hint each instead of the lints.
+    pub unexplained: Vec<(usize, usize)>,
     /// `en`, or the id of the language plugin that checks this document.
     pub language: String,
     pub language_id: Option<String>,
@@ -48,8 +51,22 @@ impl DocumentState {
         self.ignored_lints.ignore_lint(lint, &self.document);
     }
 
-    /// The lints of every language the document is in, by rule.
+    /// The lints of the document, by rule, without those of text no language explains.
     fn organized_lints(&mut self) -> BTreeMap<String, Vec<Lint>> {
+        let mut lints = self.lints_of_every_language();
+        for list in lints.values_mut() {
+            list.retain(|lint| {
+                !self
+                    .unexplained
+                    .iter()
+                    .any(|&(start, end)| (start..end).contains(&lint.span.start))
+            });
+        }
+        lints
+    }
+
+    /// The lints of every language the document is in, by rule.
+    fn lints_of_every_language(&mut self) -> BTreeMap<String, Vec<Lint>> {
         if let Some(plugin) = &self.plugin {
             return plugin.organized_lints(&self.document.get_full_string());
         }
@@ -94,13 +111,18 @@ impl DocumentState {
 
         remove_overlaps_map(&mut lints);
 
-        lints_to_diagnostics(
+        let mut diagnostics = lints_to_diagnostics(
             self.document.get_full_content(),
             lints
                 .iter()
                 .map(|(origin_tag, lints)| (origin_tag.as_str(), lints.as_slice())),
             severity,
-        )
+        );
+        diagnostics.extend(unexplained_to_diagnostics(
+            self.document.get_full_content(),
+            &self.unexplained,
+        ));
+        diagnostics
     }
 
     /// Generate code actions results for a selected area.
@@ -155,6 +177,7 @@ impl Default for DocumentState {
             linter: Default::default(),
             plugin: None,
             mixed: None,
+            unexplained: Vec::new(),
             language: "en".to_owned(),
             language_id: Default::default(),
             ignored_lints: Default::default(),

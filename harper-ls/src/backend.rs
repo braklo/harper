@@ -362,6 +362,42 @@ impl Backend {
         )))
     }
 
+    /// The stretches of an English document that no installed language explains. Plugins are
+    /// only loaded and asked when English alone leaves some.
+    async fn unexplained_in_english(
+        &self,
+        uri: &Uri,
+        doc_state: &DocumentState,
+        plugin_dir: &Path,
+    ) -> Vec<(usize, usize)> {
+        let document = &doc_state.document;
+        let prose = prose_of(document.get_source(), document.get_tokens());
+        let english = doc_state.dict.as_ref();
+        let alone = self.plugins.runs_of_english_alone(&prose, english);
+        if spans_of_unexplained(&alone).is_empty() {
+            return Vec::new();
+        }
+
+        let mut user_words = HashMap::new();
+        for id in self.plugins.ids(plugin_dir) {
+            let words = self.collect_user_words(uri, &id).await;
+            user_words.insert(id, words);
+        }
+        if user_words.is_empty() {
+            return spans_of_unexplained(&alone);
+        }
+        spans_of_unexplained(&self.plugins.runs(
+            &prose,
+            AutoInput {
+                fallback: "en",
+                previous: None,
+                english,
+                user_words: &user_words,
+                plugin_dir,
+            },
+        ))
+    }
+
     async fn generate_global_dictionary(&self, language: &str) -> Result<MergedDictionary> {
         let mut dict = MergedDictionary::new();
         dict.add_dictionary(FstDictionary::curated());
@@ -509,6 +545,9 @@ impl Backend {
                 main_language(runs, previous.as_deref(), &fallback)
             }
         };
+        let mut unexplained = spans_of_unexplained(runs.as_deref().unwrap_or_default());
+        // Text in a language that is not installed is told apart in plain English too.
+        let fixed_english = configured_language != "auto" && language == "en";
         // The other languages of a document in more than one.
         let present: BTreeSet<String> = runs
             .iter()
@@ -762,6 +801,12 @@ impl Backend {
                 // Don't lint on documents larger than the configured maximum length.
                 if text.len() <= max_file_length {
                     doc_state.document = Document::new(text, &parser, &doc_state.dict);
+                    if fixed_english {
+                        unexplained = self
+                            .unexplained_in_english(uri, doc_state, &plugin_dir)
+                            .await;
+                    }
+                    doc_state.unexplained = unexplained;
                     if whole_format.is_none() {
                         let regions = comment_regions(&doc_state.document);
                         doc_state.limit_plugins(&regions);
@@ -771,6 +816,7 @@ impl Backend {
                     // Otherwise, prior lints will remain, and they will quickly fall out of sync
                     // with the document when it is edited.
                     doc_state.document = Document::default();
+                    doc_state.unexplained.clear();
                     doc_state.limit_plugins(&[]);
                 }
             }
@@ -1282,6 +1328,14 @@ impl LanguageServer for Backend {
 
         Ok(())
     }
+}
+
+/// The character ranges of the runs no installed language explains.
+fn spans_of_unexplained(runs: &[Run]) -> Vec<(usize, usize)> {
+    runs.iter()
+        .filter(|run| run.unexplained)
+        .map(|run| (run.start, run.end))
+        .collect()
 }
 
 #[cfg(test)]

@@ -258,6 +258,17 @@ mod imp {
             languages_of(text, &fallback, input.previous.as_deref(), &mut languages)
         }
 
+        /// The stretches of `text` English cannot explain, before any plugin is asked about
+        /// them, so that none has to be loaded for plain English.
+        pub fn runs_of_english_alone<D: Dictionary>(&self, text: &str, english: &D) -> Vec<Run> {
+            let mut languages = PluginLanguages {
+                plugins: Vec::new(),
+                english,
+                user_words: &HashMap::new(),
+            };
+            languages_of(text, "en", None, &mut languages)
+        }
+
         /// The ids of the installed plugins.
         pub fn ids(&self, dir: &Path) -> Vec<String> {
             self.installed(dir).into_iter().map(|(id, _)| id).collect()
@@ -399,6 +410,10 @@ mod stub {
         pub fn retry_failed(&self) {}
 
         pub fn runs<D: Dictionary>(&self, _text: &str, _input: AutoInput<D>) -> Vec<Run> {
+            Vec::new()
+        }
+
+        pub fn runs_of_english_alone<D: Dictionary>(&self, _text: &str, _english: &D) -> Vec<Run> {
             Vec::new()
         }
 
@@ -676,6 +691,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Text in a language that is not installed gets one hint instead of a lint per word.
+    #[test]
+    fn a_language_that_is_not_installed_gets_one_hint() {
+        let registry = PluginRegistry::new();
+        let dict = harper_core::spell::FstDictionary::curated();
+        let french = "Nous avons regardé les fenêtres de cette maison hier soir.";
+        let text = format!("This is an ordinary English sentence.\n\n{french}");
+        let spans: Vec<_> = registry
+            .runs_of_english_alone(&text, &dict)
+            .into_iter()
+            .filter(|run| run.unexplained)
+            .map(|run| (run.start, run.end))
+            .collect();
+        assert_eq!(spans.len(), 1, "{spans:?}");
+
+        let mut state = DocumentState {
+            document: Document::new(&text, &PlainEnglish, &dict),
+            linter: harper_core::linting::LintGroup::new_curated(
+                dict.clone(),
+                harper_core::Dialect::American,
+            ),
+            unexplained: spans,
+            ..Default::default()
+        };
+        let diagnostics = state.generate_diagnostics(DiagnosticSeverity::Error);
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+        assert_eq!(
+            diagnostics[0].severity,
+            Some(tower_lsp_server::lsp_types::DiagnosticSeverity::HINT)
+        );
+        assert_eq!(diagnostics[0].range.start.line, 2);
+    }
+
     /// A plugin file that is replaced, as `harper-cli plugin install` does with a new version, is
     /// loaded again instead of the old module being kept until a restart.
     #[test]
@@ -719,6 +767,7 @@ mod tests {
         let run = |start, end, language: &str| Run {
             start,
             end,
+            unexplained: false,
             language: language.to_owned(),
         };
         let runs = [run(0, split, "en"), run(split, text.len(), "xx")];
