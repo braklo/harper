@@ -21,6 +21,12 @@ import type Summary from './Summary';
 const ABI_VERSION = 1;
 
 /** A theme a plugin lists its rules under in a host's settings. */
+/** What a language makes of a text: how many words it counts and which it does not know. */
+export interface UnknownWords {
+	words: number;
+	unknown: { start: number; end: number; only_diacritics_missing?: boolean }[];
+}
+
 export interface PluginRuleGroup {
 	label: string;
 	description: string;
@@ -381,6 +387,41 @@ export default class PluginLinter implements Linter {
 	 * cannot tell. Cheap: it does not make the plugin build its dictionary. */
 	async detect(text: string): Promise<number | null> {
 		return this.call<number | null>('detect', { text });
+	}
+
+	/**
+	 * Which words of `text` the plugin's language does not know, with offsets in characters.
+	 * A module that cannot say so itself (an older one) is asked to lint the text instead, and
+	 * `fromLints` (see `unknownWordsFromLints`) works the answer out, as the native hosts do.
+	 */
+	async unknownWords(
+		text: string,
+		fromLints: (text: string, lints: unknown[]) => Promise<UnknownWords>,
+	): Promise<UnknownWords> {
+		try {
+			const answer = await this.call<UnknownWords | null>('unknown_words', {
+				text,
+				user_words: this.words,
+			});
+			if (answer != null) {
+				const length = [...text].length;
+				answer.unknown = answer.unknown.filter((w) => w.start <= w.end && w.end <= length);
+				return answer;
+			}
+		} catch (e) {
+			// An older module does not know the method. Any other failure is not a reason to lint.
+			if (!(e instanceof Error && e.message.startsWith('Plugin error: invalid request'))) {
+				throw e;
+			}
+		}
+		const lints = await this.call<PluginLintWire[]>('lint', {
+			text,
+			format: 'plain',
+			dialect: this.dialect,
+			config: {},
+			user_words: this.words,
+		});
+		return fromLints(text, lints);
 	}
 
 	/** Calls the plugin. After a trap (a panic in the plugin) the instance is replaced, since its

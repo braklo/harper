@@ -17,6 +17,7 @@ export type Request =
 	| SetDialectRequest
 	| GetDialectRequest
 	| GetLanguageRequest
+	| DetectLanguageRequest
 	| SetLanguageRequest
 	| SetPluginDialectRequest
 	| GetIsolateEnglishRequest
@@ -55,6 +56,7 @@ export type Request =
 	| RemoveWeirpackRequest;
 
 export type Response =
+	| DetectLanguageResponse
 	| LintResponse
 	| GetConfigResponse
 	| GetStructuredConfigResponse
@@ -126,10 +128,26 @@ export type GetLanguageRequest = {
 	kind: 'getLanguage';
 };
 
+/** The language of the sentence at `cursor` (UTF-16 units) of the text of a field. */
+export type DetectLanguageRequest = {
+	kind: 'detectLanguage';
+	text: string;
+	cursor: number;
+};
+
+export type DetectLanguageResponse = {
+	kind: 'detectLanguage';
+	/** `en` or a plugin id; the set language when `auto` is off. */
+	language: string;
+};
+
 export type GetLanguageResponse = {
 	kind: 'getLanguage';
-	/** The language being checked: `en`, or the id of a language plugin. */
+	/** The set language: `en`, or the id of a language plugin. With `auto`, the one assumed for a
+	 * text too short to tell. */
 	language: string;
+	/** Whether each sentence is checked in its own language. */
+	auto: boolean;
 	/** The language plugins installed in this browser. */
 	installed: InstalledPlugin[];
 	/** The stored language when no plugin for it is installed, so English is checked instead. */

@@ -133,6 +133,13 @@ chrome.storage.local.get({ [SHOW_LANGUAGE_BADGE_KEY]: true }).then((items) => {
 	showLanguageBadge = items[SHOW_LANGUAGE_BADGE_KEY] !== false;
 });
 let languageError = $state('');
+let autoLanguage = $state(false);
+let otherLanguageText = $state('check');
+
+chrome.storage.local.get({ autoLanguage: false, otherLanguageText: 'check' }).then((items) => {
+	autoLanguage = items.autoLanguage === true;
+	otherLanguageText = String(items.otherLanguageText);
+});
 
 function currentLanguageName(): string {
 	return installedLanguages.find((plugin) => plugin.id === language)?.name ?? 'English';
@@ -170,7 +177,9 @@ async function changeLanguage(next: string) {
 
 // The language can also change elsewhere: the keyboard shortcut, or another options page.
 chrome.storage.onChanged.addListener((changes, areaName) => {
-	if (areaName !== 'local' || changes.language == null) return;
+	if (areaName !== 'local') return;
+	if (changes.autoLanguage != null) autoLanguage = changes.autoLanguage.newValue === true;
+	if (changes.language == null) return;
 	const next = changes.language.newValue;
 	if (typeof next !== 'string' || next === language) return;
 	language = next;
@@ -733,8 +742,8 @@ async function removeWeirpack(id: string) {
 
             <div class="flex items-center justify-between gap-4">
               <div class="flex flex-col">
-                <h3 id="language-label" class="text-base font-semibold">Language to check</h3>
-                <p id="language-desc" class="text-xs text-gray-600 dark:text-[#d1d5db]!">English is built in. Other languages are plugins you add below.</p>
+                <h3 id="language-label" class="text-base font-semibold">{autoLanguage && installedLanguages.length > 0 ? 'Language for short text' : 'Language to check'}</h3>
+                <p id="language-desc" class="text-xs text-gray-600 dark:text-[#d1d5db]!">English is built in. Other languages are plugins you add below. The rules and ignored suggestions on this page belong to this language.</p>
               </div>
               <Select
                 size="sm"
@@ -755,6 +764,41 @@ async function removeWeirpack(id: string) {
               <p id="language-missing" role="alert" class="text-xs font-semibold text-amber-700 dark:text-amber-400!">
                 The language plugin “{missingLanguage}” is not installed, so Harper checks English. Add the plugin below, or choose a language above.
               </p>
+            {/if}
+
+            {#if installedLanguages.length > 0}
+              <label class="flex items-center justify-between gap-4">
+                <span class="flex flex-col">
+                  <span class="text-base font-semibold">Detect the language automatically</span>
+                  <span class="text-xs text-gray-600 dark:text-[#d1d5db]!">Each sentence is checked in its own language. Uses more memory: other languages are loaded as they are needed.</span>
+                </span>
+                <input
+                  id="auto-language"
+                  type="checkbox"
+                  checked={autoLanguage}
+                  onchange={(e) => chrome.storage.local.set({ autoLanguage: e.currentTarget.checked })}
+                />
+              </label>
+
+              {#if !autoLanguage}
+                <div class="flex items-center justify-between gap-4">
+                  <h3 id="other-language-label" class="text-base font-semibold">Text in another language</h3>
+                  <Select
+                    size="sm"
+                    class="h-9 w-48 shrink-0 outline-none! focus:border-primary! focus:ring-0! focus-visible:ring-2! focus-visible:ring-primary!"
+                    value={otherLanguageText}
+                    aria-labelledby="other-language-label"
+                    on:change={(e) => {
+                      otherLanguageText = (e.detail.target as HTMLSelectElement).value;
+                      chrome.storage.local.set({ otherLanguageText });
+                    }}
+                  >
+                    <option value="check">Check it too</option>
+                    <option value="skip">Skip it</option>
+                    <option value="accept-words">Accept its words</option>
+                  </Select>
+                </div>
+              {/if}
             {/if}
 
             {#each installedLanguages as plugin}

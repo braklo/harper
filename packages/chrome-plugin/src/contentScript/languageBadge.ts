@@ -3,9 +3,22 @@ export const SHOW_LANGUAGE_BADGE_KEY = 'showLanguageBadge';
 
 const MARGIN = 2;
 
+/** How long after the last key or cursor move the language of the sentence is asked again. */
+const TYPING_DELAY = 500;
+
+export interface Shown {
+	code: string;
+	label: string;
+	/** Whether the language is detected from the text, so that it changes with what is written. */
+	auto?: boolean;
+}
+
 let enabled = false;
 let siteEnabled = false;
-let language: { code: string; label: string } | null = null;
+let language: Shown | null = null;
+let typing: ReturnType<typeof setTimeout> | undefined;
+/** Counts the requests, so that a late answer for an earlier field or text is dropped. */
+let asked = 0;
 let target: HTMLElement | null = null;
 let host: HTMLElement | null = null;
 let box: HTMLDivElement | null = null;
@@ -17,17 +30,28 @@ let frame = 0;
  * the label (no language plugin installed, so there is nothing to tell apart).
  */
 export function startLanguageBadge(
-	getLanguage: () => Promise<{ code: string; label: string }>,
+	getLanguage: (field: HTMLElement | null) => Promise<Shown>,
 	isSiteEnabled: () => Promise<boolean>,
 ) {
-	const refreshLanguage = () =>
-		Promise.all([getLanguage(), isSiteEnabled()])
+	const refreshLanguage = () => {
+		const request = ++asked;
+		return Promise.all([getLanguage(target), isSiteEnabled()])
 			.then(([active, site]) => {
+				if (request !== asked) return;
 				language = active;
 				siteEnabled = site;
 				render();
 			})
 			.catch((err) => console.error('Failed to get the active language:', err));
+	};
+
+	const refreshAfterTyping = () => {
+		if (!enabled || target == null || language?.auto !== true) return;
+		clearTimeout(typing);
+		typing = setTimeout(refreshLanguage, TYPING_DELAY);
+	};
+	document.addEventListener('input', refreshAfterTyping, { capture: true });
+	document.addEventListener('selectionchange', refreshAfterTyping);
 
 	chrome.storage.local.get({ [SHOW_LANGUAGE_BADGE_KEY]: true }).then((items) => {
 		enabled = items[SHOW_LANGUAGE_BADGE_KEY] !== false;
@@ -51,7 +75,7 @@ export function startLanguageBadge(
 		}
 
 		// Set by the options page and by the keyboard shortcut that switches the language.
-		if (enabled && changes.language != null) {
+		if (enabled && (changes.language != null || changes.autoLanguage != null)) {
 			refreshLanguage();
 		}
 	});

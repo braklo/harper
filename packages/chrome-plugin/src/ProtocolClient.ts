@@ -108,21 +108,28 @@ export default class ProtocolClient {
 	/** The language being checked (`en` or a plugin id) and the language plugins installed. */
 	public static async getLanguage(): Promise<{
 		language: string;
+		auto: boolean;
 		installed: InstalledPlugin[];
 		missing: string | null;
 		dialects: PluginDialectInfo[];
 		dialect: string | null;
 	}> {
-		const { language, installed, missing, dialects, dialect } = await chrome.runtime.sendMessage({
+		const { language, auto, installed, missing, dialects, dialect } = await chrome.runtime.sendMessage({
 			kind: 'getLanguage',
 		});
 		return {
 			language,
+			auto: auto === true,
 			installed,
 			missing: missing ?? null,
 			dialects: dialects ?? [],
 			dialect: dialect ?? null,
 		};
+	}
+
+	/** The language of the sentence at `cursor` of `text`, the set one unless `auto` is on. */
+	public static async detectLanguage(text: string, cursor: number): Promise<string> {
+		return (await chrome.runtime.sendMessage({ kind: 'detectLanguage', text, cursor })).language;
 	}
 
 	public static async setPluginDialect(dialect: string): Promise<void> {

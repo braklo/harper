@@ -2,6 +2,7 @@
 
 #[cfg(feature = "bench")]
 mod bench;
+mod language_choice;
 
 use std::collections::HashMap;
 use std::convert::Into;
@@ -192,6 +193,14 @@ impl Linter {
         );
 
         document.to_string()
+    }
+
+    /// The words of `text` English counts, the user's own dictionary included, as
+    /// `{words, unknown: [[start, end]]}` with offsets in characters.
+    pub fn english_unknown_words(&self, text: String) -> String {
+        let (words, unknown) =
+            harper_core::language_choice::english_unknown_words(&text, &self.dictionary);
+        serde_json::json!({ "words": words, "unknown": unknown }).to_string()
     }
 
     /// Get a JSON map containing the descriptions of all the linting rules, formatted as HTML.
