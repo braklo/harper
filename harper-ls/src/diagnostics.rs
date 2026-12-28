@@ -40,8 +40,8 @@ pub fn unexplained_to_diagnostics(source: &[char], spans: &[(usize, usize)]) -> 
                 severity: Some(tower_lsp_server::lsp_types::DiagnosticSeverity::HINT),
                 source: Some("Harper".to_owned()),
                 code: Some(NumberOrString::String("UnexplainedLanguage".to_owned())),
-                message: "No installed language explains this text, so it is not checked. \
-                          Add a language plugin to check it."
+                message: "This text doesn't look like English or any other installed language, \
+                          so Harper isn't checking it. To check it, add a language plugin."
                     .to_owned(),
                 ..Default::default()
             })
