@@ -109,13 +109,20 @@ export default class ProtocolClient {
 	public static async getLanguage(): Promise<{
 		language: string;
 		installed: InstalledPlugin[];
+		missing: string | null;
 		dialects: PluginDialectInfo[];
 		dialect: string | null;
 	}> {
-		const { language, installed, dialects, dialect } = await chrome.runtime.sendMessage({
+		const { language, installed, missing, dialects, dialect } = await chrome.runtime.sendMessage({
 			kind: 'getLanguage',
 		});
-		return { language, installed, dialects: dialects ?? [], dialect: dialect ?? null };
+		return {
+			language,
+			installed,
+			missing: missing ?? null,
+			dialects: dialects ?? [],
+			dialect: dialect ?? null,
+		};
 	}
 
 	public static async setPluginDialect(dialect: string): Promise<void> {

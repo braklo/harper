@@ -10,9 +10,9 @@ import {
 } from 'harper.js';
 import { tick } from 'svelte';
 import logo from '/logo.png';
+import { findBundledPlugin, readBundleIndex } from '../bundledPlugins';
 import { SHOW_LANGUAGE_BADGE_KEY } from '../contentScript/languageBadge';
 import ProtocolClient from '../ProtocolClient';
-import { findBundledPlugin } from '../bundledPlugins';
 import { type InstalledPlugin, removePlugin, savePlugin } from '../pluginStore';
 import type { DomainStatus, Hotkey, Modifier, WeirpackMeta } from '../protocol';
 import { ActivationKey } from '../protocol';
@@ -96,6 +96,11 @@ let fileInputRef: HTMLInputElement | undefined = $state();
 let statusMessage = $state('');
 let language = $state('en');
 let installedLanguages: InstalledPlugin[] = $state([]);
+let missingLanguage: string | null = $state(null);
+let bundledIds: string[] = $state([]);
+readBundleIndex().then(({ plugins }) => {
+	bundledIds = plugins.map((plugin) => plugin.id);
+});
 /** The dialects of the language plugin being checked; English dialects are `dialect`. */
 let pluginDialects: PluginDialectInfo[] = $state([]);
 let pluginDialect: string | null = $state(null);
@@ -108,6 +113,7 @@ let languageName = $derived(
 function applyLanguageState(state: Awaited<ReturnType<typeof ProtocolClient.getLanguage>>) {
 	language = state.language;
 	installedLanguages = state.installed;
+	missingLanguage = state.missing;
 	pluginDialects = state.dialects;
 	pluginDialect = state.dialect;
 }
@@ -203,7 +209,7 @@ async function deleteLanguage(id: string) {
 		await removePlugin(id);
 		if (language === id) {
 			// A bundled plugin for the language takes the removed one's place.
-			await ProtocolClient.setLanguage(findBundledPlugin(id) == null ? 'en' : id);
+			await ProtocolClient.setLanguage((await findBundledPlugin(id)) == null ? 'en' : id);
 			await reloadRules();
 		}
 		applyLanguageState(await ProtocolClient.getLanguage());
@@ -745,11 +751,17 @@ async function removeWeirpack(id: string) {
               </Select>
             </div>
 
+            {#if missingLanguage}
+              <p id="language-missing" role="alert" class="text-xs font-semibold text-amber-700 dark:text-amber-400!">
+                The language plugin “{missingLanguage}” is not installed, so Harper checks English. Add the plugin below, or choose a language above.
+              </p>
+            {/if}
+
             {#each installedLanguages as plugin}
               <div class="flex items-center justify-between text-sm">
                 <span>
                   {plugin.name} <span class="text-xs text-gray-600 dark:text-[#d1d5db]!">
-                    ({plugin.id}, version {plugin.version}, {(plugin.size / 1_000_000).toFixed(0)} MB{#if plugin.bundled}, included in the extension{:else if findBundledPlugin(plugin.id)}, replaces the one included in the extension{/if})
+                    ({plugin.id}, version {plugin.version}, {(plugin.size / 1_000_000).toFixed(0)} MB{#if plugin.bundled}, included in the extension{:else if bundledIds.includes(plugin.id)}, replaces the one included in the extension{/if})
                   </span>
                 </span>
                 {#if !plugin.bundled}

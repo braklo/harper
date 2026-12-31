@@ -22,7 +22,13 @@ const test = base.extend<Record<never, never>, { pathToExtension: string }>({
 		},
 		{ scope: 'worker' },
 	],
-	pathToExtension: [path.join(import.meta.dirname, '../build'), { scope: 'worker' }],
+	// `../build`, or an unpacked package (`HARPER_TEST_EXTENSION_DIR`).
+	pathToExtension: [
+		path.resolve(
+			process.env.HARPER_TEST_EXTENSION_DIR ?? path.join(import.meta.dirname, '../build'),
+		),
+		{ scope: 'worker' },
+	],
 	context: [
 		async (
 			{ playwright, browserName, contextOptions, launchOptions, headless, pathToExtension },

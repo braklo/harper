@@ -8,7 +8,7 @@ import {
 	unpackWeirpackBytes,
 } from 'harper.js';
 import { SuggestionAction, type UnpackedLintGroups, unpackLint } from 'lint-framework';
-import { defaultLanguage } from '../bundledPlugins';
+import { readBundleIndex } from '../bundledPlugins';
 import type { PopupState } from '../PopupState';
 import { getPluginSource, listPlugins } from '../pluginStore';
 import {
@@ -206,7 +206,7 @@ let linterReady = getStartLanguage()
 		language = l;
 		await setDialect(await getDialect());
 		// Keep the language a new profile starts with, so it stays once the profile is not new.
-		if (!stored && defaultLanguage !== 'en') {
+		if (!stored && (await readBundleIndex()).defaultLanguage !== 'en') {
 			await chrome.storage.local.set({ language });
 		}
 	})
@@ -470,10 +470,12 @@ async function handleSetConfig(req: SetConfigRequest): Promise<UnitResponse> {
 async function handleGetLanguage(): Promise<GetLanguageResponse> {
 	await ensureLinterReady();
 	const plugin = linter instanceof PluginLinter ? linter : null;
+	const installed = await listPlugins();
 	return {
 		kind: 'getLanguage',
 		language,
-		installed: await listPlugins(),
+		installed,
+		missing: await missingLanguage(installed),
 		dialects: plugin == null ? [] : (await plugin.info()).dialects,
 		dialect: plugin == null ? null : await plugin.getPluginDialect(),
 	};
@@ -1148,6 +1150,7 @@ async function initializeLinter(dialect: Dialect) {
 /**
  * Show the active language on the toolbar button, so it can be seen where no label is shown next
  * to the field (Thunderbird's compose window). With English only there is nothing to tell apart.
+ * A stored language without its plugin is marked, so falling back to English does not go unnoticed.
  */
 async function showLanguageOnIcon(): Promise<void> {
 	if (chrome.action?.setBadgeText == null) {
@@ -1162,6 +1165,22 @@ async function showLanguageOnIcon(): Promise<void> {
 	const manifest = chrome.runtime.getManifest();
 	const title = manifest.action?.default_title ?? manifest.name;
 	await chrome.action.setTitle({ title: installed.length === 0 ? title : `Harper: ${name}` });
+
+	const missing = await missingLanguage(installed);
+	if (missing != null) {
+		await chrome.action.setBadgeText({ text: '!' });
+		await chrome.action.setBadgeBackgroundColor({ color: '#b45309' });
+		await chrome.action.setTitle({
+			title: `Harper: the language plugin '${missing}' is not installed; checking English`,
+		});
+	}
+}
+
+/** The stored language if no plugin for it is installed, or else `null`. */
+async function missingLanguage(installed: { id: string }[]): Promise<string | null> {
+	const { language: stored } = await chrome.storage.local.get({ language: null });
+	if (typeof stored !== 'string' || stored === 'en') return null;
+	return installed.some((p) => p.id === stored) ? null : stored;
 }
 
 /**
@@ -1184,15 +1203,16 @@ function languageKey(name: string): string {
 }
 
 /**
- * The language to start with: the one stored, or else the build's default language
- * (`HARPER_DEFAULT_LANGUAGE`, English unless set) in a new profile. A profile that has run Harper
+ * The language to start with: the one stored, or else the package's default language
+ * (`plugins/index.json`, English unless set) in a new profile. A profile that has run Harper
  * before (`installedOn` is set) and has no language stored was checking English, and keeps it.
  * Read it before `setInstalledOnIfMissing`.
  */
 async function getStartLanguage(): Promise<{ language: string; stored: boolean }> {
 	const resp = await chrome.storage.local.get({ language: null, installedOn: null });
 	if (typeof resp.language === 'string') return { language: resp.language, stored: true };
-	return { language: resp.installedOn == null ? defaultLanguage : 'en', stored: false };
+	const isNew = resp.installedOn == null;
+	return { language: isNew ? (await readBundleIndex()).defaultLanguage : 'en', stored: false };
 }
 
 /**

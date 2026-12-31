@@ -132,6 +132,8 @@ export type GetLanguageResponse = {
 	language: string;
 	/** The language plugins installed in this browser. */
 	installed: InstalledPlugin[];
+	/** The stored language when no plugin for it is installed, so English is checked instead. */
+	missing: string | null;
 	/** The dialects of the language plugin being checked; empty for English and for a plugin
 	 * without dialects (English dialects are `getDialect`'s). */
 	dialects: PluginDialectInfo[];

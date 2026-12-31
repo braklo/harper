@@ -11,6 +11,10 @@ let { onReviewDomain }: { onReviewDomain: (works: boolean, domain: string) => vo
 let loaded = $state(false);
 
 let enabled = $state(true);
+let missingLanguage: string | null = $state(null);
+ProtocolClient.getLanguage().then((state) => {
+	missingLanguage = state.missing;
+});
 let domain = $state('');
 let site = $derived(domain || 'this page');
 
@@ -93,6 +97,12 @@ function daysSince(date: Date): number {
 
 <main class="flex h-full flex-col justify-between">
     {#if loaded}
+        {#if missingLanguage}
+            <p role="alert" class="px-5 pt-3 text-xs font-semibold text-amber-700 dark:text-amber-400">
+                The language plugin “{missingLanguage}” is not installed, so Harper checks English.
+                <button type="button" class="cursor-pointer underline" onclick={() => chrome.runtime.openOptionsPage()}>Settings</button>
+            </p>
+        {/if}
         <section
             class="flex flex-1 flex-col items-center justify-center px-5 py-6 transition-colors"
         >
