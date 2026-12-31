@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import type { BrowserContext, Page } from '@playwright/test';
 import { expect, test } from './fixtures';
-import { getBackground, getExtensionId, getTextarea } from './testUtils';
+import { getBackground, getExtensionId, getHarperHighlights, getTextarea } from './testUtils';
 
 // A real language plugin, e.g. harper-sk's `harper-sk.wasm`.
 const PLUGIN =
@@ -78,6 +78,45 @@ test.describe('language label next to the field', () => {
 
 		await editor.blur();
 		await expect(badge).toHaveCount(0);
+	});
+
+	test('is shown only next to fields that are checked', async ({ context, page }) => {
+		const { options } = await installPlugin(context);
+		await options.close();
+
+		await page.bringToFront();
+		await page.goto('http://localhost:8081/language_badge_fields.html');
+		const badge = page.locator('harper-language-badge');
+		const checked = page.locator('[data-checked="yes"]');
+		const skipped = page.locator('[data-checked="no"]');
+
+		// The page says which fields are checked; the highlights have to agree.
+		await expect(getHarperHighlights(page)).toHaveCount(await checked.count(), { timeout: 30000 });
+		const highlights = await Promise.all(
+			(await getHarperHighlights(page).all()).map((highlight) => highlight.boundingBox()),
+		);
+		for (const field of await checked.all()) {
+			const box = (await field.boundingBox())!;
+			const inside = highlights.filter((h) => h!.y >= box.y && h!.y < box.y + box.height);
+			expect(inside, await field.evaluate((e) => e.outerHTML)).toHaveLength(1);
+		}
+
+		for (const field of await skipped.all()) {
+			// From a field with the label, so that its absence is not just a late answer.
+			await checked.first().click();
+			await expect(badge).toHaveCount(1, { timeout: 15000 });
+			await field.click();
+			await expect(field).toBeFocused();
+			await page.waitForTimeout(300);
+			await expect(badge, await field.evaluate((e) => e.outerHTML)).toHaveCount(0);
+		}
+
+		for (const field of await checked.all()) {
+			await skipped.first().click();
+			await expect(badge).toHaveCount(0);
+			await field.click();
+			await expect(badge, await field.evaluate((e) => e.outerHTML)).toHaveCount(1);
+		}
 	});
 
 	test('writes nothing to the page while nothing changes', async ({ context, page }) => {

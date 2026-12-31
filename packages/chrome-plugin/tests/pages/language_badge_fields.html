@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+	<head>
+		<meta charset="UTF-8" />
+		<title>Fields Harper checks and fields it leaves alone</title>
+		<style>
+			textarea,
+			[contenteditable] {
+				display: block;
+				width: 400px;
+				height: 24px;
+				margin: 4px;
+				border: 1px solid gray;
+				font: 14px/20px sans-serif;
+			}
+		</style>
+	</head>
+	<body>
+		<!-- One unknown word per field, so a single highlight in any language, if the field is checked. -->
+		<div data-checked="yes" contenteditable="true"><p style="margin: 0">Zzxqv.</p></div>
+		<div data-checked="yes" contenteditable="true" spellcheck="false" class="ql-editor"><p style="margin: 0">Zzxqv.</p></div>
+		<div data-checked="yes" contenteditable="true" spellcheck="false" data-lexical-editor="true"><p style="margin: 0">Zzxqv.</p></div>
+		<textarea data-checked="yes" spellcheck="false">Zzxqv.</textarea>
+		<div class="cm-editor"><div data-checked="yes" contenteditable="true" class="cm-content" data-language="typst"><div class="cm-line">Zzxqv.</div></div></div>
+
+		<div data-checked="no" contenteditable="true" spellcheck="false"><p style="margin: 0">Zzxqv.</p></div>
+		<div data-checked="no" contenteditable="true" role="combobox"><p style="margin: 0">Zzxqv.</p></div>
+		<div data-checked="no" contenteditable="true" data-enable-grammarly="false"><p style="margin: 0">Zzxqv.</p></div>
+		<textarea data-checked="no" data-enable-grammarly="false">Zzxqv.</textarea>
+		<div class="cm-editor"><div data-checked="no" contenteditable="true" class="cm-content"><div class="cm-line">Zzxqv.</div></div></div>
+	</body>
+</html>

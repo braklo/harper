@@ -1,3 +1,5 @@
+import { isCheckedEditor } from './skippedEditors';
+
 /** Storage key of the option that shows the active language next to the focused text field. */
 export const SHOW_LANGUAGE_BADGE_KEY = 'showLanguageBadge';
 
@@ -102,16 +104,21 @@ function follow(element: EventTarget | null): void {
 	render();
 }
 
+/** Whether the element is a field Harper checks; next to any other the label would mislead. */
 function isTextField(element: HTMLElement): boolean {
 	if (element instanceof HTMLTextAreaElement) {
-		return !element.disabled && !element.readOnly;
+		return (
+			!element.disabled &&
+			!element.readOnly &&
+			element.getAttribute('data-enable-grammarly') !== 'false'
+		);
 	}
 
 	if (element instanceof HTMLInputElement) {
 		return element.type === 'text' && element.spellcheck && !element.disabled && !element.readOnly;
 	}
 
-	return element.isContentEditable;
+	return isCheckedEditor(element);
 }
 
 function schedule(): void {
