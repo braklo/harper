@@ -42,6 +42,9 @@
 		const findings = [];
 		for (const lints of Object.values(groups ?? {})) {
 			for (const lint of lints) {
+				// Text in a language that is not installed is not an error. The strip has no grey
+				// mark to say so, so it leaves it out.
+				if (lint.unknown_language) continue;
 				findings.push({
 					span: lint.span,
 					problem: lint.problem_text,
