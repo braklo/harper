@@ -16,6 +16,7 @@ import ProtocolClient from '../ProtocolClient';
 import { type InstalledPlugin, removePlugin, savePlugin } from '../pluginStore';
 import type { DomainStatus, Hotkey, Modifier, WeirpackMeta } from '../protocol';
 import { ActivationKey } from '../protocol';
+import { LANGUAGE_LIST_URL } from '../unknownLanguageTexts';
 import StructuredRuleSettings from './StructuredRuleSettings.svelte';
 
 let loaded = $state(false);
@@ -826,7 +827,7 @@ async function removeWeirpack(id: string) {
                 onchange={addLanguage}
               />
               <p class="text-xs text-gray-600 dark:text-[#d1d5db]!">
-                A file <code>harper-&lt;language&gt;.wasm</code>, from a project in the <a class="text-primary hover:underline" href="https://writewithharper.com/docs/integrations/available-languages" target="_blank" rel="noreferrer">list of language plugins</a>. It stays in this browser and runs locally;
+                A file <code>harper-&lt;language&gt;.wasm</code>, from a project in the <a class="text-primary hover:underline" href={LANGUAGE_LIST_URL} target="_blank" rel="noreferrer">list of language plugins</a>. It stays in this browser and runs locally;
                 your text is never sent anywhere.
               </p>
               {#if languageError}

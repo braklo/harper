@@ -1,4 +1,5 @@
 import type { Page } from '@playwright/test';
+import { LANGUAGE_LIST_URL } from '../src/unknownLanguageTexts';
 import { expect, test } from './fixtures';
 import {
 	clickHarperHighlight,
@@ -27,7 +28,10 @@ test.describe('text in a language that is not installed', () => {
 		expect(await clickHarperHighlight(page)).toBe(true);
 		const popup = page.locator('.harper-popup');
 		await expect(popup).toContainText('Language not installed');
-		await expect(popup.getByRole('link', { name: 'List of languages' })).toBeVisible();
+		await expect(popup.getByRole('link', { name: 'List of languages' })).toHaveAttribute(
+			'href',
+			LANGUAGE_LIST_URL,
+		);
 		await expect(popup).not.toContainText('Disable rule');
 		await expect(popup).not.toContainText('Dismiss');
 	});
