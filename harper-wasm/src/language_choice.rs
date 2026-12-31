@@ -98,12 +98,17 @@ pub fn language_runs(length: usize, sentences: &str, decisions: &str) -> Result<
 }
 
 /// What a plugin that cannot say which words it does not know would have answered, worked out
-/// from its lints.
+/// from its lints. `language_name` is the plugin's name for its language.
 #[wasm_bindgen]
-pub fn language_unknown_words_from_lints(text: &str, lints: &str) -> Result<String, String> {
+pub fn language_unknown_words_from_lints(
+    text: &str,
+    lints: &str,
+    language_name: &str,
+) -> Result<String, String> {
     Ok(write(&UnknownWords::from_lints(
         text,
         &read::<Vec<PluginLint>>(lints)?,
+        language_name,
     )))
 }
 

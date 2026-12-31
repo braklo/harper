@@ -396,7 +396,7 @@ export default class PluginLinter implements Linter {
 	 */
 	async unknownWords(
 		text: string,
-		fromLints: (text: string, lints: unknown[]) => Promise<UnknownWords>,
+		fromLints: (text: string, lints: unknown[], languageName: string) => Promise<UnknownWords>,
 	): Promise<UnknownWords> {
 		try {
 			const answer = await this.call<UnknownWords | null>('unknown_words', {
@@ -421,7 +421,7 @@ export default class PluginLinter implements Linter {
 			config: {},
 			user_words: this.words,
 		});
-		return fromLints(text, lints);
+		return fromLints(text, lints, this.info.name);
 	}
 
 	/** Calls the plugin. After a trap (a panic in the plugin) the instance is replaced, since its

@@ -69,9 +69,17 @@ describe('LanguageChoice', () => {
 	test('works the unknown words of an older plugin out from its lints', async () => {
 		const linter = new PluginLinter({ plugin: bytes });
 		const choice = new LanguageChoice(binary, host());
-		const answer = await linter.unknownWords('Teh cat', (t, l) =>
-			choice.unknownWordsFromLints(t, l),
+		const answer = await linter.unknownWords('Teh cat', (...lints) =>
+			choice.unknownWordsFromLints(...lints),
 		);
 		expect(answer.words).toBe(2);
+	});
+
+	test('counts text in a script the plugin leaves alone as unknown', async () => {
+		const choice = new LanguageChoice(binary, host());
+		const unknown = async (name: string) =>
+			(await choice.unknownWordsFromLints('Heute regnet es stark.', [], name)).unknown.length;
+		expect(await unknown('Українська')).toBe(4);
+		expect(await unknown('Slovenčina')).toBe(0);
 	});
 });

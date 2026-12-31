@@ -64,10 +64,17 @@ export default class LanguageChoice {
 		return (this.binary as SuperBinaryModule).getBinaryModule();
 	}
 
-	/** What a plugin without the `unknown_words` method would have answered. */
-	async unknownWordsFromLints(text: string, lints: unknown[]): Promise<UnknownWords> {
+	/** What a plugin without the `unknown_words` method would have answered. `languageName` is the
+	 * plugin's name for its language. */
+	async unknownWordsFromLints(
+		text: string,
+		lints: unknown[],
+		languageName: string,
+	): Promise<UnknownWords> {
 		const wasm = await this.wasm();
-		return JSON.parse(wasm.language_unknown_words_from_lints(text, JSON.stringify(lints)));
+		return JSON.parse(
+			wasm.language_unknown_words_from_lints(text, JSON.stringify(lints), languageName),
+		);
 	}
 
 	/** What English makes of the text, as the rules take it. */

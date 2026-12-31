@@ -84,8 +84,8 @@ function choiceFor(source: LinterSource): LanguageChoice {
 		installed: source.installed,
 		detect: async (language, text) => (await plugin(language))?.detect(text) ?? null,
 		unknownWords: async (language, text) =>
-			(await plugin(language))?.unknownWords(text, (t, lints) =>
-				choice.unknownWordsFromLints(t, lints),
+			(await plugin(language))?.unknownWords(text, (...lints) =>
+				choice.unknownWordsFromLints(...lints),
 			) ?? null,
 		englishUnknownWords: async (text) =>
 			((await source.linter(ENGLISH)) as LocalLinter).englishUnknownWords(text),
@@ -211,7 +211,9 @@ export async function lintFixed(
 			if (asked instanceof LocalLinter) {
 				others.push((await asked.englishUnknownWords(text)).unknown);
 			} else if (asked instanceof PluginLinter) {
-				const answer = await asked.unknownWords(text, (t, l) => choice.unknownWordsFromLints(t, l));
+				const answer = await asked.unknownWords(text, (...lints) =>
+					choice.unknownWordsFromLints(...lints),
+				);
 				others.push(answer.unknown.map((word) => [word.start, word.end]));
 			}
 		}
