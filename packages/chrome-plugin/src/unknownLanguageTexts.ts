@@ -20,9 +20,8 @@ const SK: typeof EN = {
 	'unknownLanguage.settings': 'Otvoriť nastavenia Harpera',
 };
 
-/** Until the list of language plugins has its own address. */
-export const LANGUAGE_LIST_URL =
-	'https://writewithharper.com/docs/integrations/available-languages';
+/** The list of language plugins. GitHub redirects when the repository moves. */
+export const LANGUAGE_LIST_URL = 'https://github.com/sk-spell/harper-languages';
 
 /** Slovak in a package that comes with the Slovak plugin, English in any other. */
 export async function unknownLanguageTexts(): Promise<typeof EN> {
