@@ -1,3 +1,5 @@
+import { findBundledPlugin } from './bundledPlugins';
+
 /**
  * What is said about text in a language that is not installed, kept apart from the code so that it
  * can move to a shared translation system. `body` is the same sentence pair in `harper-ls`.
@@ -22,7 +24,7 @@ const SK: typeof EN = {
 export const LANGUAGE_LIST_URL =
 	'https://writewithharper.com/docs/integrations/available-languages';
 
-/** The texts in the language of the browser's or mail client's interface. */
-export function unknownLanguageTexts(): typeof EN {
-	return chrome.i18n?.getUILanguage?.().toLowerCase().startsWith('sk') ? SK : EN;
+/** Slovak in a package that comes with the Slovak plugin, English in any other. */
+export async function unknownLanguageTexts(): Promise<typeof EN> {
+	return (await findBundledPlugin('sk')) ? SK : EN;
 }

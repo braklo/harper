@@ -440,16 +440,20 @@ async function handleLint(
 		}
 	}
 	if (checked.unknown.length > 0) {
+		const texts = await unknownLanguageTexts();
 		unpackedBySource[UNKNOWN_LANGUAGE_KIND] = checked.unknown.map((stretch) =>
-			unknownLanguageLint(req.text, stretch),
+			unknownLanguageLint(req.text, stretch, texts),
 		);
 	}
 	return { kind: 'lints', lints: unpackedBySource };
 }
 
 /** Says once, for a whole stretch of text, that no installed language can check it. */
-function unknownLanguageLint(text: string, { start, end }: UnknownStretch): UnpackedLint {
-	const texts = unknownLanguageTexts();
+function unknownLanguageLint(
+	text: string,
+	{ start, end }: UnknownStretch,
+	texts: Awaited<ReturnType<typeof unknownLanguageTexts>>,
+): UnpackedLint {
 	return {
 		span: { start, end },
 		message_html: `<p>${texts['unknownLanguage.body']}</p>`,

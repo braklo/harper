@@ -3,8 +3,10 @@ import type { BrowserContext, Page } from '@playwright/test';
 import { expect, test } from './fixtures';
 import {
 	assertPageHasNHighlights,
+	clickHarperHighlight,
 	getBackground,
 	getExtensionId,
+	getHarperHighlights,
 	getTextarea,
 	replaceEditorContent,
 } from './testUtils';
@@ -57,6 +59,20 @@ test('a new installation checks the bundled language', async ({ page }) => {
 	test.skip(LANGUAGE == null, 'needs a build with a bundled plugin (HARPER_TEST_BUNDLED_LANGUAGE)');
 	// No background access here, so this runs in Firefox as well.
 	await expectOneSlovakTypo(page);
+});
+
+test('text in a language that is not installed is explained in the bundled language', async ({
+	page,
+}) => {
+	test.skip(LANGUAGE !== 'sk', 'only the Slovak texts are part of the extension');
+	await page.goto(TEST_PAGE_URL);
+	await replaceEditorContent(
+		getTextarea(page),
+		'Heute ist das Wetter wirklich sehr schön und warm.',
+	);
+	await expect(getHarperHighlights(page).first()).toBeVisible({ timeout: 60_000 });
+	expect(await clickHarperHighlight(page)).toBe(true);
+	await expect(page.locator('.harper-popup')).toContainText('Jazyk nie je nainštalovaný');
 });
 
 test.describe('bundled language plugin', () => {
