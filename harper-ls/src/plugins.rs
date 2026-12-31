@@ -106,7 +106,7 @@ mod imp {
     use std::sync::{Arc, Mutex};
     use std::time::SystemTime;
 
-    use harper_core::language_choice::{Run, languages_of};
+    use harper_core::language_choice::{ENGLISH, Run, languages_of};
     use harper_core::linting::{FlatConfig, Lint};
     use harper_core::spell::Dictionary;
     use harper_plugin_api::{LintRequest, PluginConfig, plugin_to_lint};
@@ -258,15 +258,27 @@ mod imp {
             languages_of(text, &fallback, input.previous.as_deref(), &mut languages)
         }
 
-        /// The stretches of `text` English cannot explain, before any plugin is asked about
-        /// them, so that none has to be loaded for plain English.
-        pub fn runs_of_english_alone<D: Dictionary>(&self, text: &str, english: &D) -> Vec<Run> {
+        /// Like [`Self::runs`], but only English and the language to assume are asked, so that no
+        /// other plugin has to be loaded. A further language can only explain more of the text:
+        /// what is explained here stays explained.
+        pub fn runs_without_others<D: Dictionary>(
+            &self,
+            text: &str,
+            input: &AutoInput<D>,
+        ) -> Vec<Run> {
+            let fallback = configured_language(self, input.fallback, input.plugin_dir);
+            let plugin = (fallback != ENGLISH)
+                .then(|| self.load(&fallback, input.plugin_dir))
+                .flatten();
             let mut languages = PluginLanguages {
-                plugins: Vec::new(),
-                english,
-                user_words: &HashMap::new(),
+                plugins: plugin
+                    .iter()
+                    .map(|plugin| (fallback.clone(), plugin.as_ref()))
+                    .collect(),
+                english: input.english,
+                user_words: input.user_words,
             };
-            languages_of(text, "en", None, &mut languages)
+            languages_of(text, &fallback, input.previous.as_deref(), &mut languages)
         }
 
         /// The ids of the installed plugins.
@@ -413,7 +425,11 @@ mod stub {
             Vec::new()
         }
 
-        pub fn runs_of_english_alone<D: Dictionary>(&self, _text: &str, _english: &D) -> Vec<Run> {
+        pub fn runs_without_others<D: Dictionary>(
+            &self,
+            _text: &str,
+            _input: &AutoInput<D>,
+        ) -> Vec<Run> {
             Vec::new()
         }
 
@@ -559,6 +575,9 @@ mod tests {
         )
     }
 
+    /// Echo misses each "teh", more than half of the words, and English all of them.
+    const UNKNOWN_TO_ECHO: &str = "Teh vrk teh zbl teh grk teh.";
+
     const GERMANISH: &str = "teh cat sat on teh mat and teh dog sat on teh rug today ok";
 
     #[test]
@@ -699,7 +718,16 @@ mod tests {
         let french = "Nous avons regardé les fenêtres de cette maison hier soir.";
         let text = format!("This is an ordinary English sentence.\n\n{french}");
         let spans: Vec<_> = registry
-            .runs_of_english_alone(&text, &dict)
+            .runs_without_others(
+                &text,
+                &AutoInput {
+                    fallback: "en",
+                    previous: None,
+                    english: &dict,
+                    user_words: &Default::default(),
+                    plugin_dir: Path::new("no-plugins"),
+                },
+            )
             .into_iter()
             .filter(|run| run.unexplained)
             .map(|run| (run.start, run.end))
@@ -722,6 +750,138 @@ mod tests {
             Some(tower_lsp_server::lsp_types::DiagnosticSeverity::HINT)
         );
         assert_eq!(diagnostics[0].range.start.line, 2);
+    }
+
+    /// The plugin of the set language is asked along with English: text it knows is not in a
+    /// language that is not installed.
+    #[test]
+    fn the_plugin_of_the_set_language_explains_text() {
+        let Some(dir) = install_echo() else { return };
+        let registry = PluginRegistry::new();
+        let dict = harper_core::spell::FstDictionary::curated();
+        let unexplained = |fallback: &str, text: &str| {
+            registry
+                .runs_without_others(
+                    text,
+                    &AutoInput {
+                        fallback,
+                        previous: None,
+                        english: &dict,
+                        user_words: &Default::default(),
+                        plugin_dir: &dir,
+                    },
+                )
+                .iter()
+                .any(|run| run.unexplained)
+        };
+
+        // Echo knows every word but "teh".
+        let french = "Nous avons regardé les fenêtres de cette maison hier soir.";
+        assert!(unexplained("en", french));
+        assert!(!unexplained("xx", french));
+        assert!(unexplained("xx", UNKNOWN_TO_ECHO));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The line and code of each diagnostic `harper-ls` publishes for a Markdown document. The
+    /// server runs as for an editor, because it asks its client for the settings.
+    async fn published(settings: serde_json::Value, text: &str) -> Vec<(u64, String)> {
+        use serde_json::{Value, json};
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, duplex, split};
+        use tower_lsp_server::{LspService, Server};
+
+        let (editor, server) = duplex(1 << 16);
+        let (read, write) = split(server);
+        let (service, socket) = LspService::new(|client| {
+            crate::backend::Backend::new(client, crate::config::Config::default())
+        });
+        tokio::spawn(Server::new(read, write, socket).serve(service));
+
+        let (from_server, mut to_server) = split(editor);
+        let mut from_server = BufReader::new(from_server);
+        let framed = |mut message: Value| {
+            message["jsonrpc"] = "2.0".into();
+            let body = message.to_string();
+            format!("Content-Length: {}\r\n\r\n{body}", body.len())
+        };
+        let initialize = framed(json!({
+            "id": 1, "method": "initialize", "params": { "capabilities": {} },
+        }));
+        to_server.write_all(initialize.as_bytes()).await.unwrap();
+
+        loop {
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                from_server.read_line(&mut line).await.unwrap();
+                if let Some(value) = line.strip_prefix("Content-Length: ") {
+                    length = value.trim().parse().unwrap();
+                } else if line.trim().is_empty() {
+                    break;
+                }
+            }
+            let mut body = vec![0; length];
+            from_server.read_exact(&mut body).await.unwrap();
+            let message: Value = serde_json::from_slice(&body).unwrap();
+
+            let answers = match message["method"].as_str() {
+                Some("textDocument/publishDiagnostics") => {
+                    return message["params"]["diagnostics"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|d| {
+                            let line = d["range"]["start"]["line"].as_u64().unwrap();
+                            (line, d["code"].as_str().unwrap_or_default().to_owned())
+                        })
+                        .collect();
+                }
+                Some("workspace/configuration") => {
+                    vec![json!({ "id": message["id"], "result": [{ "harper-ls": settings }] })]
+                }
+                Some(_) if !message["id"].is_null() => {
+                    vec![json!({ "id": message["id"], "result": null })]
+                }
+                None if message["id"] == 1 => vec![
+                    json!({ "method": "initialized", "params": {} }),
+                    json!({ "method": "textDocument/didOpen", "params": { "textDocument": {
+                        "uri": "untitled:note", "languageId": "markdown", "version": 1,
+                        "text": text,
+                    } } }),
+                ],
+                _ => Vec::new(),
+            };
+            for answer in answers {
+                to_server
+                    .write_all(framed(answer).as_bytes())
+                    .await
+                    .unwrap();
+            }
+        }
+    }
+
+    /// With a plugin language set, a paragraph that neither it nor English explains gets one
+    /// hint, and the rest of the document its lints.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_set_plugin_language_does_not_lint_unexplained_text() {
+        let Some(dir) = install_echo() else { return };
+        let text = format!("The dog and teh cat sat here.\n\n{UNKNOWN_TO_ECHO}\n");
+        let settings = serde_json::json!({
+            "language": "xx",
+            "pluginDirectory": dir,
+            "userDictPath": dir.join("dictionary.txt"),
+        });
+        let diagnostics = tokio::time::timeout(
+            std::time::Duration::from_secs(120),
+            published(settings, &text),
+        )
+        .await
+        .expect("diagnostics are published");
+        assert_eq!(
+            diagnostics,
+            [(0, "Teh".to_owned()), (2, "UnexplainedLanguage".to_owned())]
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A plugin file that is replaced, as `harper-cli plugin install` does with a new version, is

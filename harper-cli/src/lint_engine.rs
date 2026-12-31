@@ -159,30 +159,34 @@ pub fn lint_one_input(
 
                 // Text in a language that is not installed is said once, not word by word.
                 let unexplained: Vec<(usize, usize)> = match language {
-                    LanguageChoice::Plugin(_) => Vec::new(),
                     LanguageChoice::Auto(..) => spans_of_unexplained(runs.as_deref()),
-                    LanguageChoice::English => {
+                    LanguageChoice::English | LanguageChoice::Plugin(_) => {
                         let prose = prose_of(doc.get_source(), doc.get_tokens());
-                        let ask = |plugins: &[PluginLinter], words: &std::collections::HashMap<String, Vec<String>>| {
-                            spans_of_unexplained(Some(&PluginLinter::runs(
-                                plugins,
-                                &prose,
-                                ENGLISH,
-                                curated_plus_user_dict,
-                                words,
-                            )))
-                        };
-                        // Plugins are only loaded when English alone leaves something.
-                        let alone = ask(&[], &Default::default());
-                        if alone.is_empty() {
-                            alone
-                        } else {
-                            let installed = PluginLinter::load_all()?;
-                            let words = installed
+                        // The plugin of the set language; none for English.
+                        let mut asked = language.plugins().to_vec();
+                        let set = asked.first().map_or(ENGLISH.to_owned(), PluginLinter::id);
+                        let ask = |plugins: &[PluginLinter]| {
+                            let words = plugins
                                 .iter()
                                 .map(|p| (p.id(), file_words_of(&p.id())))
                                 .collect();
-                            ask(&installed, &words)
+                            spans_of_unexplained(Some(&PluginLinter::runs(
+                                plugins,
+                                &prose,
+                                &set,
+                                curated_plus_user_dict,
+                                &words,
+                            )))
+                        };
+                        // The other plugins are only loaded when the set language and English
+                        // leave something.
+                        let left = ask(&asked);
+                        if left.is_empty() {
+                            left
+                        } else {
+                            let others = PluginLinter::load_all()?;
+                            asked.extend(others.into_iter().filter(|p| p.id() != set));
+                            ask(&asked)
                         }
                     }
                 };

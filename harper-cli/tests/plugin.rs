@@ -313,3 +313,38 @@ fn auto_assumes_the_system_language_for_short_text() {
     assert_eq!(count("C", &["--fallback-language", "Echo"]), 1);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Text that neither the set language nor English explains is not linted, whichever language is
+/// set; a note says so once.
+#[test]
+fn a_set_plugin_language_does_not_lint_unexplained_text() {
+    let Some(wasm) = build_echo() else { return };
+    let dir = std::env::temp_dir().join(format!("harper-cli-unexplained-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Echo misses each "teh", more than half of the words of the second paragraph.
+    let note = dir.join("note.md");
+    std::fs::write(
+        &note,
+        "The dog and teh cat sat here.\n\nTeh vrk teh zbl teh grk teh.\n",
+    )
+    .unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_harper-cli"))
+        .env("XDG_CONFIG_HOME", &dir)
+        .args(["lint", "--plugin", wasm.to_str().unwrap()])
+        .args(["--format", "json"])
+        .arg(&note)
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let lines: Vec<_> = json[0]["lints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["line"].as_u64().unwrap())
+        .collect();
+    assert_eq!(lines, [1], "{json}");
+    let notes = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(notes.matches("not installed").count(), 1, "{notes}");
+    std::fs::remove_dir_all(&dir).ok();
+}
