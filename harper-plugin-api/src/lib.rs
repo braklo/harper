@@ -59,6 +59,19 @@ pub trait LanguagePlugin: Sized + 'static {
     fn words(&mut self, _offset: usize, _limit: usize) -> Option<Vec<String>> {
         None
     }
+    /// Which words of `text` the plugin's dictionary does not know, so that a host can tell
+    /// which language a text is in and which words another language knows. Only the dictionary
+    /// is asked, no grammar rule runs. `user_words` are as in [`LintRequest::user_words`]: when
+    /// given, they are the words the user added, which the plugin then knows. Optional: `None`,
+    /// the default, says that the plugin cannot tell; a host then works the answer out from the
+    /// plugin's lints ([`UnknownWords::from_lints`]), which costs a full lint.
+    fn unknown_words(
+        &mut self,
+        _text: &str,
+        _user_words: Option<&[String]>,
+    ) -> Option<UnknownWords> {
+        None
+    }
 }
 
 /// Generates the exports a host expects (`harper_plugin_abi_version`, `harper_alloc`,

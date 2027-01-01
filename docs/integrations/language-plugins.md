@@ -145,6 +145,7 @@ It can also sort its rules into themes (`rule_groups`), so that the settings of 
 It can give its rules names for those settings (`rule_labels`); a rule without one is shown under a name made from its key.
 `default_config` says which rules are on and which are off until the user switches them on.
 And it can hand out the words it knows (`words`), page by page, for `harper-cli words`.
+It can also say which words of a text its dictionary does not know (`unknown_words`). Harper decides with that which language a text is in when several plugins are installed; for a plugin without it Harper lints the text and counts the spelling lints, which is slower. Count a word in a script your language is not written in as unknown, even if your rules leave such words alone: a language that reports no unknown words in a text is taken to know all of it.
 [`harper-plugin-api/examples/echo.rs`](https://github.com/Automattic/harper/blob/master/harper-plugin-api/examples/echo.rs) is a complete, tiny plugin, and the projects in the [list of language plugins](./available-languages.md) are full ones.
 
 For `just language-install` to find it, publish the plugin as a GitHub release with exactly one asset named `harper-<language>.wasm`, ideally with `harper-<language>.wasm.sha256` (the output of `sha256sum`) next to it.

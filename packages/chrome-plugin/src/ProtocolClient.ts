@@ -93,10 +93,15 @@ export default class ProtocolClient {
 		await chrome.runtime.sendMessage({ kind: 'setConfig', config: lintConfig });
 	}
 
-	public static async setRuleEnabled(ruleId: string, enabled: boolean): Promise<void> {
-		const config = await this.getLintConfig();
-		const nextConfig: LintConfig = { ...config, [ruleId]: enabled };
-		await this.setLintConfig(nextConfig);
+	/** `contextHash` of the finding the rule is changed from: with more than one language in a
+	 * text, the rule is that of the finding's language. */
+	public static async setRuleEnabled(
+		ruleId: string,
+		enabled: boolean,
+		contextHash?: string,
+	): Promise<void> {
+		this.lintCache.clear();
+		await chrome.runtime.sendMessage({ kind: 'setRuleEnabled', ruleId, enabled, contextHash });
 	}
 
 	public static async getLintDescriptions(): Promise<Record<string, string>> {
@@ -115,14 +120,32 @@ export default class ProtocolClient {
 	/** The language being checked (`en` or a plugin id) and the language plugins installed. */
 	public static async getLanguage(): Promise<{
 		language: string;
+		auto: boolean;
 		installed: InstalledPlugin[];
+		missing: string | null;
 		dialects: PluginDialectInfo[];
 		dialect: string | null;
 	}> {
-		const { language, installed, dialects, dialect } = await chrome.runtime.sendMessage({
-			kind: 'getLanguage',
-		});
-		return { language, installed, dialects: dialects ?? [], dialect: dialect ?? null };
+		const { language, auto, installed, missing, dialects, dialect } =
+			await chrome.runtime.sendMessage({
+				kind: 'getLanguage',
+			});
+		return {
+			language,
+			auto: auto === true,
+			installed,
+			missing: missing ?? null,
+			dialects: dialects ?? [],
+			dialect: dialect ?? null,
+		};
+	}
+
+	/**
+	 * The language of the sentence at `cursor` of `text`, the set one unless `auto` is on, or null
+	 * when it is not installed.
+	 */
+	public static async detectLanguage(text: string, cursor: number): Promise<string | null> {
+		return (await chrome.runtime.sendMessage({ kind: 'detectLanguage', text, cursor })).language;
 	}
 
 	public static async setPluginDialect(dialect: string): Promise<void> {

@@ -59,6 +59,8 @@ export default class PopupHandler {
 				timer: ReturnType<typeof setTimeout>;
 		  }
 		| undefined;
+	/** Fields where the mark of a language that is not installed has already opened by itself. */
+	private readonly explainedSources = new WeakSet<object>();
 	/** Only a keyboard activation moves focus into the popup; a click leaves it in the editor. */
 	private autofocusSuggestion = false;
 	private currentHint: string | null | undefined;
@@ -79,7 +81,11 @@ export default class PopupHandler {
 		openOptions?: () => Promise<void>;
 		addToUserDictionary?: (words: string[]) => Promise<void>;
 		reportError?: (lint: UnpackedLint, ruleId: string) => Promise<void>;
-		setRuleEnabled?: (ruleId: string, enabled: boolean) => Promise<void> | void;
+		setRuleEnabled?: (
+			ruleId: string,
+			enabled: boolean,
+			contextHash?: string,
+		) => Promise<void> | void;
 	};
 
 	constructor(actions: PopupHandler['actions']) {
@@ -191,8 +197,9 @@ export default class PopupHandler {
 			return;
 		}
 		const point: [number, number] = [event.x, event.y];
+		// Such a mark covers whole paragraphs, so passing over it must not open anything.
 		const index = this.currentLintBoxes.findIndex(
-			(box) => path.includes(box.source) && isPointInBox(point, box),
+			(box) => !box.lint.unknown_language && path.includes(box.source) && isPointInBox(point, box),
 		);
 		if (this.pendingHover) this.pendingHover.point = point;
 		if (index >= 0 && index !== this.popupLint && index === this.pendingHoverIndex()) return;
@@ -220,6 +227,11 @@ export default class PopupHandler {
 			const box = this.currentLintBoxes[i];
 
 			if (e.composedPath().includes(box.source) && isPointInBox([e.x, e.y], box)) {
+				// It explains itself once per field; clicks there are otherwise for editing.
+				if (box.lint.unknown_language) {
+					if (this.explainedSources.has(box.source)) break;
+					this.explainedSources.add(box.source);
+				}
 				this.open(i, false);
 				return;
 			}
@@ -236,7 +248,10 @@ export default class PopupHandler {
 			const { rule: ruleId, lint } = box;
 			this.session = createSuggestionSession(async (action) => {
 				try {
-					if (ruleId) await this.actions.submitSuggestionAction?.(ruleId, action, lint);
+					// The mark of a language that is not installed is no rule's suggestion.
+					if (ruleId && !lint.unknown_language) {
+						await this.actions.submitSuggestionAction?.(ruleId, action, lint);
+					}
 				} catch {
 					// Analytics delivery must not affect the popup or editor.
 				}
@@ -314,7 +329,7 @@ export default class PopupHandler {
 		const session = this.session;
 		if (session && this.popupLint != null && this.popupLint < this.currentLintBoxes.length) {
 			const box = this.currentLintBoxes[this.popupLint];
-			if (this.actions.feedback && this.showStarRating(box)) {
+			if (this.actions.feedback && !box.lint.unknown_language && this.showStarRating(box)) {
 				this.feedbackDraft ??= createFeedbackDraft(
 					box.rule,
 					this.actions.feedback.submit,

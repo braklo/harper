@@ -18,6 +18,7 @@ mod irregular_nouns;
 mod irregular_verbs;
 #[cfg(feature = "language-bits")]
 pub mod language_bits;
+pub mod language_choice;
 pub mod language_detection;
 pub mod lexing;
 pub mod linting;

@@ -28,11 +28,16 @@ const LINT_KIND_COLORS = {
 	WordOrder: '#4D4DFF', // Royal blue
 } as const satisfies Record<LintKind, string>;
 
+/** Not a kind of Harper's: marks a whole stretch of text in a language that is not installed. */
+export const UNKNOWN_LANGUAGE_KIND = 'UnknownLanguage';
+const UNKNOWN_LANGUAGE_COLOR = '#808080'; // Grey, readable on light and dark pages
+
 // Export the array of all lint kind names
 export const LINT_KINDS = Object.keys(LINT_KIND_COLORS) as LintKind[];
 
 // The main function that uses the map
 export function lintKindColor(lintKindKey: string): string {
+	if (lintKindKey === UNKNOWN_LANGUAGE_KIND) return UNKNOWN_LANGUAGE_COLOR;
 	const color = LINT_KIND_COLORS[lintKindKey as LintKind];
 	if (!color) {
 		throw new Error(`Unexpected lint kind: ${lintKindKey}`);
@@ -43,4 +48,14 @@ export function lintKindColor(lintKindKey: string): string {
 export function lintKindTextColor(lintKindKeyOrColor: string): 'black' | 'white' {
 	const color = LINT_KIND_COLORS[lintKindKeyOrColor as LintKind] ?? lintKindKeyOrColor;
 	return getContrastingTextColor(color);
+}
+
+/** The background behind a highlight. A whole stretch of text is only underlined. */
+export function lintKindBackground(lintKindKey: string): string {
+	return lintKindKey === UNKNOWN_LANGUAGE_KIND ? 'transparent' : `${lintKindColor(lintKindKey)}22`;
+}
+
+/** The shape of the underline: dotted sets a whole stretch apart from the findings. */
+export function lintKindLineStyle(lintKindKey: string): 'solid' | 'dotted' {
+	return lintKindKey === UNKNOWN_LANGUAGE_KIND ? 'dotted' : 'solid';
 }
