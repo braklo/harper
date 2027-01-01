@@ -1368,9 +1368,11 @@ async function showLanguageOnIcon(): Promise<void> {
 	const name =
 		language === 'en' ? 'English' : (installed.find((p) => p.id === language)?.name ?? language);
 	const auto = installed.length > 0 && (await getAutoLanguage());
-	const code = auto ? 'AUTO' : language.toUpperCase();
+	// A globe, as the button cuts off anything longer than three letters.
+	const code = auto ? '\u{1F310}' : language.toUpperCase();
 	await chrome.action.setBadgeText({ text: installed.length === 0 ? '' : code });
-	await chrome.action.setBadgeBackgroundColor({ color: '#4b5563' });
+	// The blue globe is hard to see on the grey that the codes have.
+	await chrome.action.setBadgeBackgroundColor({ color: auto ? '#ffffff' : '#4b5563' });
 	const manifest = chrome.runtime.getManifest();
 	const title = manifest.action?.default_title ?? manifest.name;
 	const shown = auto ? `automatic (${name} for short text)` : name;

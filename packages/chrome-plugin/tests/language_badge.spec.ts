@@ -182,6 +182,35 @@ test.describe('language label next to the field', () => {
 		expect(await background.evaluate(() => chrome.action.getTitle({}))).toBe('Harper: English');
 	});
 
+	test('marks a detected language with a globe', async ({ context, page }) => {
+		const background = await getBackground(context);
+		const { id } = await installPlugin(context);
+		const button = () =>
+			background.evaluate(async () => [
+				await chrome.action.getBadgeText({}),
+				...(await chrome.action.getBadgeBackgroundColor({})),
+			]);
+		const setAuto = (auto: boolean) =>
+			background.evaluate((auto) => chrome.storage.local.set({ autoLanguage: auto }), auto);
+		await expect.poll(button, { timeout: 15000 }).toEqual([id.toUpperCase(), 75, 85, 99, 255]);
+
+		await setAuto(true);
+		await expect.poll(button, { timeout: 15000 }).toEqual(['\u{1F310}', 255, 255, 255, 255]);
+		await page.bringToFront();
+		await page.goto(TEST_PAGE_URL);
+		const editor = getTextarea(page);
+		await editor.click();
+		const badge = page.locator('harper-language-badge');
+		const detected = `${id.toUpperCase()} \u{1F310}`;
+		await expect(badge).toHaveAttribute('data-language', detected, { timeout: 15000 });
+		await editor.fill('This is a sentence in English.');
+		await expect(badge).toHaveAttribute('data-language', 'EN \u{1F310}', { timeout: 15000 });
+
+		await setAuto(false);
+		await expect.poll(button, { timeout: 15000 }).toEqual([id.toUpperCase(), 75, 85, 99, 255]);
+		await expect(badge).toHaveAttribute('data-language', id.toUpperCase(), { timeout: 15000 });
+	});
+
 	test('adds no label to a document that is edited as a whole', async ({ context, page }) => {
 		const { options } = await installPlugin(context);
 		await options.close();

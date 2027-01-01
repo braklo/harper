@@ -8,6 +8,15 @@ const MARGIN = 2;
 /** How long after the last key or cursor move the language of the sentence is asked again. */
 const TYPING_DELAY = 500;
 
+/** How the label looks. The blue globe of a detected language is hard to see on dark grey. */
+const SET_LOOK = { background: '#4b5563', color: '#ffffff', opacity: '0.75', boxShadow: 'none' };
+const DETECTED_LOOK = {
+	background: '#ffffff',
+	color: '#374151',
+	opacity: '1',
+	boxShadow: '0 0 0 1px #9ca3af',
+};
+
 export interface Shown {
 	code: string;
 	label: string;
@@ -156,6 +165,7 @@ function render(): void {
 	}
 	if (box!.textContent !== language.code) {
 		box!.textContent = language.code;
+		Object.assign(box!.style, language.auto === true ? DETECTED_LOOK : SET_LOOK);
 	}
 	const title = `Harper: ${language.label}`;
 	if (box!.title !== title) {
@@ -207,9 +217,6 @@ function create(): void {
 	Object.assign(box.style, {
 		padding: '0 4px',
 		borderRadius: '3px',
-		background: '#4b5563',
-		color: '#ffffff',
-		opacity: '0.75',
 		font: '600 10px/16px system-ui, sans-serif',
 		pointerEvents: 'none',
 		whiteSpace: 'nowrap',

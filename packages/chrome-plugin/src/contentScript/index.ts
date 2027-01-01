@@ -104,8 +104,8 @@ if (!isGoogleDocsPage()) {
 			const name =
 				shown === 'en' ? 'English' : (installed.find((p) => p.id === shown)?.name ?? shown);
 			return {
-				// The mark tells a detected language from a set one.
-				code: auto ? `${shown.toUpperCase()}·A` : shown.toUpperCase(),
+				// The globe tells a detected language from a set one.
+				code: auto ? `${shown.toUpperCase()} \u{1F310}` : shown.toUpperCase(),
 				label: auto ? `${name} (automatic)` : name,
 				auto,
 			};
