@@ -4,6 +4,7 @@ use harper_comments::comment_regions;
 use hashbrown::HashMap;
 
 use harper_core::{
+    language_choice::{ENGLISH, Run, document_without_words, without_words, words_of_others},
     linting::{Lint, LintGroup, LintKind},
     parsers::MarkdownOptions,
     remove_overlaps_map,
@@ -19,7 +20,7 @@ use crate::{
         LintOneResult, ReportStyle, file_dict_name, language_dict_path, load_dict,
     },
     lint_reporter::{char_index_to_line_col, single_input_report},
-    plugin::{NotEnglish, PluginLinter, format_for_path},
+    plugin::{NotEnglish, PluginLinter, format_for_path, prose_of},
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -100,70 +101,166 @@ pub fn lint_one_input(
                 // Prose goes to a plugin whole. Of anything else (source code, TeX, ...) the
                 // document holds only the text; the plugin gets the whole file and is told
                 // where that text is.
+                // A plugin cannot read `merged_dictionary`, so it is told the words of this
+                // file's own dictionary for its language, for this request only. Like
+                // harper-ls, keep them apart from the other languages' words.
+                let file_words_of = |id: &str| {
+                    single_input
+                        .try_as_file_ref()
+                        .and_then(|file| {
+                            let dir = language_dict_path(file_dict_path, id);
+                            load_dict(&dir.join(file_dict_name(file.path()))).ok()
+                        })
+                        .map(|dict| {
+                            dict.words_iter()
+                                .map(|w| w.iter().collect::<String>())
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default()
+                };
                 let format =
                     format_for_path(single_input.try_as_file_ref().map(|f| f.path().as_ref()));
                 let regions = format.is_none().then(|| comment_regions(&doc));
-                // Run the linter, getting back a map of rule name -> lints
-                // `--language auto`: the plugin that recognizes this input, else English.
-                let plugin = match language {
-                    LanguageChoice::English => None,
-                    LanguageChoice::Plugin(plugin) => Some(plugin),
-                    LanguageChoice::Auto(plugins) => {
-                        let source = doc.get_source();
-                        let prose = match &regions {
-                            Some(regions) => regions
-                                .iter()
-                                .map(|&(start, end)| source[start..end].iter().collect::<String>())
-                                .collect::<Vec<_>>()
-                                .join("\n"),
-                            None => doc.get_full_string(),
-                        };
-                        PluginLinter::best_for(plugins, &prose)
-                    }
-                };
-                let mut named_lints = match plugin {
-                    Some(plugin) => {
-                        // A plugin cannot read `merged_dictionary`, so it is told the words of
-                        // this file's own dictionary for its language, for this request only.
-                        // Like harper-ls, keep them apart from the other languages' words.
-                        let file_words = single_input
-                            .try_as_file_ref()
-                            .and_then(|file| {
-                                let dir = language_dict_path(file_dict_path, &plugin.id());
-                                load_dict(&dir.join(file_dict_name(file.path()))).ok()
-                            })
-                            .map(|dict| {
-                                dict.words_iter()
-                                    .map(|w| w.iter().collect::<String>())
-                                    .collect::<Vec<_>>()
-                            })
-                            .unwrap_or_default();
-                        let mut lints = plugin.organized_lints(
-                            &doc.get_full_string(),
-                            format.unwrap_or("plain"),
-                            regions.as_deref(),
+                // `--language auto`: which stretch of the input is in which language.
+                let runs = match language {
+                    LanguageChoice::Auto(plugins, fallback) => {
+                        let prose = prose_of(doc.get_source(), doc.get_tokens());
+                        let file_words = plugins
+                            .iter()
+                            .map(|p| (p.id(), file_words_of(&p.id())))
+                            .collect();
+                        Some(PluginLinter::runs(
+                            plugins,
+                            &prose,
+                            fallback,
+                            curated_plus_user_dict,
                             &file_words,
-                            plugin.rule_config(only, ignore)?,
-                        )?;
-                        filter_rules(&mut lints, only, ignore);
-                        lints
+                        ))
                     }
-                    None => {
-                        // Create the Lint Group from which we will lint this input, using the combined dictionary and the specified dialect
-                        let mut lint_group =
-                            LintGroup::new_curated(merged_dictionary.into(), *dialect);
-
-                        for pack in weirpacks {
-                            let pack_group = pack.to_lint_group()?;
-                            lint_group.merge_from(pack_group);
-                        }
-
-                        // Turn specified rules on or off
-                        configure_lint_group(&mut lint_group, only, ignore);
-
-                        lint_group.organized_lints(&doc)
+                    _ => None,
+                };
+                let present = |id: &str| {
+                    runs.as_ref()
+                        .is_some_and(|runs| runs.iter().any(|run| run.language == id))
+                };
+                // The linters that have something to say about this input.
+                let plugins: Vec<&PluginLinter> = match language {
+                    LanguageChoice::English => Vec::new(),
+                    LanguageChoice::Plugin(plugin) => vec![plugin],
+                    LanguageChoice::Auto(plugins, _) => {
+                        plugins.iter().filter(|p| present(&p.id())).collect()
                     }
                 };
+                let english = match language {
+                    LanguageChoice::English => true,
+                    LanguageChoice::Plugin(_) => false,
+                    LanguageChoice::Auto(..) => plugins.is_empty() || present(ENGLISH),
+                };
+
+                // Text in a language that is not installed is said once, not word by word.
+                let unexplained: Vec<(usize, usize)> = match language {
+                    LanguageChoice::Auto(..) => spans_of_unexplained(runs.as_deref()),
+                    LanguageChoice::English | LanguageChoice::Plugin(_) => {
+                        let prose = prose_of(doc.get_source(), doc.get_tokens());
+                        // The plugin of the set language; none for English.
+                        let mut asked = language.plugins().to_vec();
+                        let set = asked.first().map_or(ENGLISH.to_owned(), PluginLinter::id);
+                        let ask = |plugins: &[PluginLinter]| {
+                            let words = plugins
+                                .iter()
+                                .map(|p| (p.id(), file_words_of(&p.id())))
+                                .collect();
+                            spans_of_unexplained(Some(&PluginLinter::runs(
+                                plugins,
+                                &prose,
+                                &set,
+                                curated_plus_user_dict,
+                                &words,
+                            )))
+                        };
+                        // The other plugins are only loaded when the set language and English
+                        // leave something.
+                        let left = ask(&asked);
+                        if left.is_empty() {
+                            left
+                        } else {
+                            let others = PluginLinter::load_all()?;
+                            asked.extend(others.into_iter().filter(|p| p.id() != set));
+                            ask(&asked)
+                        }
+                    }
+                };
+
+                // The words the linter of a language can skip, in an input in several languages.
+                let several = plugins.len() + usize::from(english) > 1;
+                let others = |id: &str| match &runs {
+                    Some(runs) if several => words_of_others(doc.get_tokens(), runs, id),
+                    _ => Vec::new(),
+                };
+
+                // Run the linters, getting back a map of rule name -> lints
+                let mut named_lints = BTreeMap::new();
+                if english {
+                    // Create the Lint Group from which we will lint this input, using the combined dictionary and the specified dialect
+                    let mut lint_group =
+                        LintGroup::new_curated(merged_dictionary.clone().into(), *dialect);
+
+                    for pack in weirpacks {
+                        let pack_group = pack.to_lint_group()?;
+                        lint_group.merge_from(pack_group);
+                    }
+
+                    // Turn specified rules on or off
+                    configure_lint_group(&mut lint_group, only, ignore);
+
+                    let skip = others(ENGLISH);
+                    named_lints = if skip.is_empty() {
+                        lint_group.organized_lints(&doc)
+                    } else {
+                        let own = document_without_words(&doc, &skip, &merged_dictionary);
+                        lint_group.organized_lints(&own)
+                    };
+                    if several {
+                        keep_language(&mut named_lints, runs.as_deref(), ENGLISH);
+                    }
+                }
+                for plugin in &plugins {
+                    // Every linter gets the whole input, so that markup and sentences stay what
+                    // they are, without the words of paragraphs it has no say in; of what it
+                    // says, only that about its own language counts.
+                    let mut lints = plugin.organized_lints(
+                        &without_words(doc.get_source(), &others(&plugin.id())),
+                        format.unwrap_or("plain"),
+                        regions.as_deref(),
+                        &file_words_of(&plugin.id()),
+                        plugin.rule_config(only, ignore)?,
+                    )?;
+                    filter_rules(&mut lints, only, ignore);
+                    if several {
+                        keep_language(&mut lints, runs.as_deref(), &plugin.id());
+                    }
+                    for (rule, list) in lints {
+                        named_lints
+                            .entry(rule)
+                            .or_insert_with(Vec::new)
+                            .extend(list);
+                    }
+                }
+
+                if !unexplained.is_empty() {
+                    for list in named_lints.values_mut() {
+                        list.retain(|lint| {
+                            !unexplained
+                                .iter()
+                                .any(|&(start, end)| (start..end).contains(&lint.span.start))
+                        });
+                    }
+                    eprintln!(
+                        "Note: {}: part of the text is in a language that is not installed and \
+                         was not checked.",
+                        current.plain_path()
+                    );
+                }
 
                 // Lint counts, for brief reporting
                 let lint_count_before = named_lints.values().map(|v| v.len()).sum::<usize>();
@@ -245,6 +342,23 @@ pub fn lint_one_input(
         spellos,
         json,
     })
+}
+
+/// Keeps the lints that start in a stretch of `language`.
+fn keep_language(lints: &mut BTreeMap<String, Vec<Lint>>, runs: Option<&[Run]>, language: &str) {
+    let Some(runs) = runs else {
+        return;
+    };
+    for list in lints.values_mut() {
+        list.retain(|lint| {
+            runs.iter().any(|run| {
+                run.language == language
+                    && run.start <= lint.span.start
+                    && lint.span.start < run.end
+            })
+        });
+    }
+    lints.retain(|_, list| !list.is_empty());
 }
 
 /// `--only` and `--ignore` for plugin languages, whose rules are not known up front.
@@ -335,4 +449,13 @@ fn collect_spellos(
             *acc.entry(spello).or_insert(0) += 1;
             acc
         })
+}
+
+/// The character ranges of the runs no installed language explains.
+fn spans_of_unexplained(runs: Option<&[Run]>) -> Vec<(usize, usize)> {
+    runs.unwrap_or_default()
+        .iter()
+        .filter(|run| run.unexplained)
+        .map(|run| (run.start, run.end))
+        .collect()
 }
