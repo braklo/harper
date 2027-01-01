@@ -55,3 +55,23 @@ test('lists the findings of all sources in the order of the subject', () => {
 	);
 	assert.deepEqual(subjectFindings(undefined), []);
 });
+
+test('leaves out text in a language that is not installed', () => {
+	const span = { start: 0, end: 7 };
+	const findings = subjectFindings({
+		'Unknown language': [
+			{
+				span: { start: 8, end: 30 },
+				problem_text: 'x',
+				message_html: '',
+				suggestions: [],
+				unknown_language: {},
+			},
+		],
+		Spelling: [{ span, problem_text: 'stastni', message_html: '', suggestions: [] }],
+	});
+	assert.deepEqual(
+		findings.map((f) => f.problem),
+		['stastni'],
+	);
+});
