@@ -82,7 +82,7 @@ test('says when the subject is not checked, and names its language', () => {
 	assert.equal(subjectUnchecked({ Spelling: [{}] }), false);
 	assert.equal(subjectUnchecked(undefined), false);
 	const installed = [{ id: 'sk' }];
-	assert.equal(subjectLanguage({ auto: true, installed, missing: null }, 'sk'), 'SK·A');
+	assert.equal(subjectLanguage({ auto: true, installed, missing: null }, 'sk'), 'SK \u{1F310}');
 	assert.equal(subjectLanguage({ auto: false, installed, missing: null }, 'en'), 'EN');
 	assert.equal(subjectLanguage({ auto: true, installed: [], missing: null }, 'en'), '');
 });

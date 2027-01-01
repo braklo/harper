@@ -98,7 +98,7 @@
 		if (request !== asked) return;
 		// With English only there is no choice to show, and a missing module has its own sign.
 		const none = showLanguageBadge === false || installed.length === 0 || missing != null;
-		code = none ? '' : auto ? `${shown.toUpperCase()}·A` : shown.toUpperCase();
+		code = none ? '' : auto ? `${shown.toUpperCase()} \u{1F310}` : shown.toUpperCase();
 		render();
 	}
 
