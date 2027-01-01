@@ -60,5 +60,23 @@
 		return findings;
 	}
 
-	globalThis.harperSubject = { applySuggestion, subjectFindings };
+	/** Whether some of the subject is not checked, its language not being installed. */
+	function subjectUnchecked(groups) {
+		return Object.values(groups ?? {}).some((lints) => lints.some((l) => l.unknown_language));
+	}
+
+	/** The subject's language as the strip shows it; empty when there is no choice to show. */
+	function subjectLanguage({ auto, installed, missing }, detected) {
+		if (installed.length === 0 || missing != null) return '';
+		// Detection answers null for text in a language no installed plugin covers.
+		const code = detected === null ? '?' : detected.toUpperCase();
+		return auto ? `${code} \u{1F310}` : code;
+	}
+
+	globalThis.harperSubject = {
+		applySuggestion,
+		subjectFindings,
+		subjectUnchecked,
+		subjectLanguage,
+	};
 })();
