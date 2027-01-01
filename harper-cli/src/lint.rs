@@ -112,11 +112,11 @@ pub enum LanguageChoice {
     English,
     /// A specific plugin should lint every input, in `harper-cli`, this is: `--language <id>` or `--plugin <file>`.
     Plugin(PluginLinter),
-    /// Detected per input among the installed plugins; English when none of
-    /// them is confident. Kept apart from `Plugin`, so that a single installed plugin is still
-    /// asked whether it recognizes the text instead of linting English with its rules.
+    /// Decided per sentence among English and the installed plugins, with a language to assume
+    /// for text too short to tell. Kept apart from `Plugin`, so that a single installed plugin
+    /// is still asked whether a text is its own instead of linting English with its rules.
     /// In `harper-cli`, this is `--language auto`.
-    Auto(Vec<PluginLinter>),
+    Auto(Vec<PluginLinter>, String),
 }
 
 impl LanguageChoice {
@@ -125,7 +125,7 @@ impl LanguageChoice {
         match self {
             Self::English => &[],
             Self::Plugin(plugin) => std::slice::from_ref(plugin),
-            Self::Auto(plugins) => plugins,
+            Self::Auto(plugins, _) => plugins,
         }
     }
 

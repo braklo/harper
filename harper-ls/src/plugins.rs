@@ -2,8 +2,13 @@
 //! `plugins` feature handling lives in this file; the rest of `harper-ls` only sees
 //! [`PluginRegistry`] and [`PluginLinter`].
 
+use std::collections::{BTreeMap, HashMap};
+
 use harper_core::Token;
+use harper_core::language_choice::Run;
+use harper_core::linting::Lint;
 use harper_core::parsers::Parser;
+use harper_core::spell::Dictionary;
 
 /// Harper's parser for a document in a plugin language, saying that the text is not English.
 ///
@@ -37,45 +42,61 @@ pub fn plugin_format(language_id: &str) -> Option<&'static str> {
     }
 }
 
-/// Below this many words the language of a document is not guessed.
-const MIN_WORDS_FOR_LANGUAGE_DETECTION: usize = 10;
+/// What the language rules of `harper-core` decide from, besides the text.
+#[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+pub struct AutoInput<'a, D: Dictionary> {
+    /// The language to assume for a text too short to tell, as configured.
+    pub fallback: &'a str,
+    /// The language the document had before.
+    pub previous: Option<String>,
+    /// The dictionary English text is checked with.
+    pub english: &'a D,
+    /// The user's own words per plugin language.
+    pub user_words: &'a HashMap<String, Vec<String>>,
+    pub plugin_dir: &'a std::path::Path,
+}
 
-/// The language to check a document in: the configured one, or for `auto` the language of the
-/// text, once there is enough of it to tell (earlier: whatever it was before, else `fallback`).
-/// Only prose is looked at (`text` is the prose: for source code, its comments); anything else
-/// stays English unless a language is configured.
-pub fn choose_language(
+/// The language a document is configured to be in, under the id its plugin has.
+pub fn configured_language(
     plugins: &PluginRegistry,
     configured: &str,
-    fallback: &str,
-    is_prose: bool,
-    text: &str,
-    previous: Option<String>,
     plugin_dir: &std::path::Path,
 ) -> String {
     if configured == "en" {
         return "en".to_owned();
     }
-    if configured != "auto" {
-        return plugins
-            .resolve(configured, plugin_dir)
-            .unwrap_or_else(|| configured.to_owned());
-    }
-
-    if is_prose && text.split_whitespace().count() >= MIN_WORDS_FOR_LANGUAGE_DETECTION {
-        return plugins
-            .detect(text, plugin_dir)
-            .unwrap_or_else(|| "en".to_owned());
-    }
-    if let Some(previous) = previous {
-        return previous;
-    }
-    if !is_prose || fallback == "en" {
-        return "en".to_owned();
-    }
     plugins
-        .resolve(fallback, plugin_dir)
-        .unwrap_or_else(|| fallback.to_owned())
+        .resolve(configured, plugin_dir)
+        .unwrap_or_else(|| configured.to_owned())
+}
+
+/// The language most of a text is in. A text without a sentence keeps the language it had,
+/// else takes the one to assume.
+pub fn main_language(runs: &[Run], previous: Option<&str>, fallback: &str) -> String {
+    let mut lengths = BTreeMap::<&str, usize>::new();
+    for run in runs {
+        *lengths.entry(run.language.as_str()).or_default() += run.end - run.start;
+    }
+    lengths
+        .into_iter()
+        .max_by_key(|(_, length)| *length)
+        .map(|(language, _)| language)
+        .or(previous)
+        .unwrap_or(fallback)
+        .to_owned()
+}
+
+/// Keeps the lints that start in a stretch of `language`.
+pub fn keep_language(lints: &mut BTreeMap<String, Vec<Lint>>, runs: &[Run], language: &str) {
+    for list in lints.values_mut() {
+        list.retain(|lint| {
+            runs.iter().any(|run| {
+                run.language == language
+                    && run.start <= lint.span.start
+                    && lint.span.start < run.end
+            })
+        });
+    }
 }
 
 #[cfg(feature = "plugins")]
@@ -85,10 +106,14 @@ mod imp {
     use std::sync::{Arc, Mutex};
     use std::time::SystemTime;
 
+    use harper_core::language_choice::{ENGLISH, Run, languages_of};
     use harper_core::linting::{FlatConfig, Lint};
+    use harper_core::spell::Dictionary;
     use harper_plugin_api::{LintRequest, PluginConfig, plugin_to_lint};
-    use harper_plugin_host::{LoadedPlugin, PluginHost};
+    use harper_plugin_host::{LoadedPlugin, PluginHost, PluginLanguages};
     use tracing::{error, warn};
+
+    use super::{AutoInput, configured_language};
 
     /// Finds and loads plugins on demand. Shared by all documents.
     pub struct PluginRegistry {
@@ -201,29 +226,64 @@ mod imp {
                 })
         }
 
-        /// Which installed plugin recognizes `text` as its language, if any: the one that is
-        /// surest, and at least 50 % sure. Loads the plugins in `dir` (once; they are kept), but
-        /// asking does not make them build their dictionaries.
-        pub fn detect(&self, text: &str, dir: &Path) -> Option<String> {
-            // The start of a document says enough, and keeps this cheap on every edit.
-            let sample: String = text.chars().take(4000).collect();
-            // The same for every plugin, so it is worked out once.
-            let english_ratio = harper_plugin_host::english_ratio(&sample);
-
+        /// Every plugin in `dir` by language id. Loads them (once; they are kept), but none
+        /// builds its dictionary until asked about words.
+        fn installed(&self, dir: &Path) -> Vec<(String, Arc<LoadedPlugin>)> {
             harper_plugin_host::discover(dir)
                 .into_iter()
                 .filter_map(|path| {
-                    let name = path.file_stem()?.to_str()?;
-                    let id = name.strip_prefix("harper-")?.to_owned();
+                    let id = path
+                        .file_stem()?
+                        .to_str()?
+                        .strip_prefix("harper-")?
+                        .to_owned();
                     let plugin = self.load(&id, dir)?;
-                    let confidence = plugin
-                        .detect_with_ratio(&sample, english_ratio)
-                        .ok()
-                        .flatten()?;
-                    (confidence >= 0.5).then_some((id, confidence))
+                    Some((id, plugin))
                 })
-                .max_by(|a, b| a.1.total_cmp(&b.1))
-                .map(|(id, _)| id)
+                .collect()
+        }
+
+        /// The stretches of `text` by language, as the rules of `harper-core` decide them.
+        pub fn runs<D: Dictionary>(&self, text: &str, input: AutoInput<D>) -> Vec<Run> {
+            let installed = self.installed(input.plugin_dir);
+            let fallback = configured_language(self, input.fallback, input.plugin_dir);
+            let mut languages = PluginLanguages {
+                plugins: installed
+                    .iter()
+                    .map(|(id, plugin)| (id.clone(), plugin.as_ref()))
+                    .collect(),
+                english: input.english,
+                user_words: input.user_words,
+            };
+            languages_of(text, &fallback, input.previous.as_deref(), &mut languages)
+        }
+
+        /// Like [`Self::runs`], but only English and the language to assume are asked, so that no
+        /// other plugin has to be loaded. A further language can only explain more of the text:
+        /// what is explained here stays explained.
+        pub fn runs_without_others<D: Dictionary>(
+            &self,
+            text: &str,
+            input: &AutoInput<D>,
+        ) -> Vec<Run> {
+            let fallback = configured_language(self, input.fallback, input.plugin_dir);
+            let plugin = (fallback != ENGLISH)
+                .then(|| self.load(&fallback, input.plugin_dir))
+                .flatten();
+            let mut languages = PluginLanguages {
+                plugins: plugin
+                    .iter()
+                    .map(|plugin| (fallback.clone(), plugin.as_ref()))
+                    .collect(),
+                english: input.english,
+                user_words: input.user_words,
+            };
+            languages_of(text, &fallback, input.previous.as_deref(), &mut languages)
+        }
+
+        /// The ids of the installed plugins.
+        pub fn ids(&self, dir: &Path) -> Vec<String> {
+            self.installed(dir).into_iter().map(|(id, _)| id).collect()
         }
 
         pub fn linter_for(
@@ -292,6 +352,14 @@ mod imp {
             self
         }
 
+        /// What each of the plugin's rules is about, by rule name.
+        pub fn rule_descriptions(&self) -> BTreeMap<String, String> {
+            self.plugin.lint_descriptions().unwrap_or_else(|e| {
+                error!("Plugin failed to describe its rules: {e}");
+                BTreeMap::new()
+            })
+        }
+
         /// Lints grouped by the rule that produced them, like `LintGroup::organized_lints`.
         pub fn organized_lints(&self, text: &str) -> BTreeMap<String, Vec<Lint>> {
             let mut out = BTreeMap::<String, Vec<Lint>>::new();
@@ -335,6 +403,8 @@ mod imp {
 }
 
 #[cfg(feature = "plugins")]
+pub use harper_plugin_host::prose_of;
+#[cfg(feature = "plugins")]
 pub use imp::{PluginLinter, PluginRegistry};
 
 /// Stand-ins so that the rest of the crate compiles without the `plugins` feature.
@@ -344,7 +414,11 @@ mod stub {
     use std::collections::BTreeMap;
     use std::path::Path;
 
+    use harper_core::language_choice::Run;
     use harper_core::linting::{FlatConfig, Lint};
+    use harper_core::spell::Dictionary;
+
+    use super::AutoInput;
 
     pub struct PluginRegistry;
 
@@ -355,8 +429,20 @@ mod stub {
 
         pub fn retry_failed(&self) {}
 
-        pub fn detect(&self, _text: &str, _dir: &Path) -> Option<String> {
-            None
+        pub fn runs<D: Dictionary>(&self, _text: &str, _input: AutoInput<D>) -> Vec<Run> {
+            Vec::new()
+        }
+
+        pub fn runs_without_others<D: Dictionary>(
+            &self,
+            _text: &str,
+            _input: &AutoInput<D>,
+        ) -> Vec<Run> {
+            Vec::new()
+        }
+
+        pub fn ids(&self, _dir: &Path) -> Vec<String> {
+            Vec::new()
         }
 
         pub fn resolve(&self, _name: &str, _dir: &Path) -> Option<String> {
@@ -387,10 +473,20 @@ mod stub {
             self
         }
 
+        pub fn rule_descriptions(&self) -> BTreeMap<String, String> {
+            BTreeMap::new()
+        }
+
         pub fn organized_lints(&self, _text: &str) -> BTreeMap<String, Vec<Lint>> {
             BTreeMap::new()
         }
     }
+}
+
+/// Without plugins nothing but English can be told apart, so the text is as good as it is.
+#[cfg(not(feature = "plugins"))]
+pub fn prose_of(source: &[char], _tokens: &[Token]) -> String {
+    source.iter().collect()
 }
 
 #[cfg(not(feature = "plugins"))]
@@ -404,10 +500,11 @@ mod tests {
     use harper_core::linting::FlatConfig;
     use harper_core::spell::MutableDictionary;
     use harper_core::{Document, parsers::PlainEnglish};
+    use tower_lsp_server::lsp_types::{HoverContents, MarkupKind, Position};
 
     use super::*;
     use crate::config::{CodeActionConfig, DiagnosticSeverity};
-    use crate::document_state::DocumentState;
+    use crate::document_state::{DocumentState, Mixed};
 
     /// Builds the `echo` example plugin and installs it as `harper-xx.wasm` in a fresh directory.
     /// Returns `None` (so the test is skipped) if the wasm target is unavailable, except in CI.
@@ -458,6 +555,42 @@ mod tests {
         })
     }
 
+    /// The language `update_document` would settle on for a document.
+    fn choose_language(
+        registry: &PluginRegistry,
+        configured: &str,
+        fallback: &str,
+        is_prose: bool,
+        text: &str,
+        previous: Option<String>,
+        dir: &Path,
+    ) -> String {
+        if configured != "auto" {
+            return configured_language(registry, configured, dir);
+        }
+        if !is_prose {
+            return previous.unwrap_or_else(|| "en".to_owned());
+        }
+        let runs = registry.runs(
+            text,
+            AutoInput {
+                fallback,
+                previous: previous.clone(),
+                english: harper_core::spell::FstDictionary::curated().as_ref(),
+                user_words: &Default::default(),
+                plugin_dir: dir,
+            },
+        );
+        main_language(
+            &runs,
+            previous.as_deref(),
+            &configured_language(registry, fallback, dir),
+        )
+    }
+
+    /// Echo misses each "teh", more than half of the words, and English all of them.
+    const UNKNOWN_TO_ECHO: &str = "Teh vrk teh zbl teh grk teh.";
+
     const GERMANISH: &str = "teh cat sat on teh mat and teh dog sat on teh rug today ok";
 
     #[test]
@@ -488,9 +621,10 @@ mod tests {
             ),
             "en"
         );
-        // Too short to tell: keep what it was.
-        assert_eq!(pick("auto", "markdown", "teh cat", Some("xx")), "xx");
-        assert_eq!(pick("auto", "markdown", "teh cat", None), "en");
+        // Short text that a plugin recognizes is its language.
+        assert_eq!(pick("auto", "markdown", "teh cat", None), "xx");
+        // Nothing to go by: the language to assume.
+        assert_eq!(pick("auto", "markdown", "a cat", None), "en");
         // Source code is not guessed at.
         assert_eq!(pick("auto", "rust", GERMANISH, None), "en");
         // An explicit choice wins.
@@ -526,9 +660,9 @@ mod tests {
         assert_eq!(pick("xx", "markdown", "teh cat", None), "xx");
         // A name the plugin answers to works as well as its id.
         assert_eq!(pick("Echo", "markdown", "teh cat", None), "xx");
-        assert_eq!(pick("en", "markdown", "teh cat", None), "en");
-        // The language a document already has is kept.
-        assert_eq!(pick("xx", "markdown", "teh cat", Some("en")), "en");
+        assert_eq!(pick("en", "markdown", "a cat", None), "en");
+        // A short text a plugin recognizes is its language, whatever the document had.
+        assert_eq!(pick("xx", "markdown", "teh cat", Some("en")), "xx");
         // Long enough to tell: detection decides, also when it finds no plugin language.
         assert_eq!(
             pick(
@@ -542,6 +676,73 @@ mod tests {
         // Source code stays English.
         assert_eq!(pick("xx", "rust", "teh cat", None), "en");
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The rules of a plugin language are unknown to Harper's own linter, so hover has to ask the
+    /// plugin what they are about.
+    #[test]
+    fn hover_describes_a_plugin_rule() {
+        let Some(dir) = install_echo() else { return };
+        let mut state = state_with_plugin(&dir, "a teh cat", vec![]).unwrap();
+        state.generate_diagnostics(DiagnosticSeverity::Hint);
+
+        let hover = |state: &DocumentState, column| {
+            state
+                .generate_hover(Position::new(0, column), Some(MarkupKind::Markdown))
+                .map(|hover| match hover.contents {
+                    HoverContents::Markup(contents) => contents.value,
+                    other => panic!("hover should be markup, not {other:?}"),
+                })
+        };
+        let descriptions = state.plugin.as_ref().unwrap().rule_descriptions();
+        assert!(!descriptions["Teh"].is_empty());
+        assert_eq!(
+            hover(&state, 3),
+            Some(format!("**Teh**: {}", descriptions["Teh"]))
+        );
+        assert_eq!(hover(&state, 0), None);
+
+        // An edit makes the published ranges stale.
+        state.clear_published();
+        assert_eq!(hover(&state, 3), None);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A document in several languages has its plugins in `mixed`; the hint on text no language
+    /// explains is no rule and has nothing to describe.
+    #[test]
+    fn hover_describes_a_plugin_rule_in_a_mixed_document() {
+        let Some(dir) = install_echo() else { return };
+        let mut state = state_with_plugin(&dir, "a teh cat\n\nqui est la", vec![]).unwrap();
+        let plugin = state.plugin.take().unwrap();
+        let descriptions = plugin.rule_descriptions();
+        state.mixed = Some(Mixed {
+            runs: vec![Run {
+                start: 0,
+                end: 21,
+                language: "xx".to_owned(),
+                unexplained: false,
+            }],
+            plugins: vec![("xx".to_owned(), plugin)],
+        });
+        state.unexplained = vec![(11, 21)];
+        assert_eq!(
+            state.generate_diagnostics(DiagnosticSeverity::Error).len(),
+            2
+        );
+
+        let hover = |line, column| {
+            state
+                .generate_hover(Position::new(line, column), Some(MarkupKind::PlainText))
+                .map(|hover| match hover.contents {
+                    HoverContents::Markup(contents) => contents.value,
+                    other => panic!("hover should be markup, not {other:?}"),
+                })
+        };
+        assert_eq!(hover(0, 3), Some(format!("Teh: {}", descriptions["Teh"])));
+        assert_eq!(hover(2, 1), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -589,6 +790,180 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Text in a language that is not installed gets one hint instead of a lint per word.
+    #[test]
+    fn a_language_that_is_not_installed_gets_one_hint() {
+        let registry = PluginRegistry::new();
+        let dict = harper_core::spell::FstDictionary::curated();
+        let french = "Nous avons regardé les fenêtres de cette maison hier soir.";
+        let text = format!("This is an ordinary English sentence.\n\n{french}");
+        let spans: Vec<_> = registry
+            .runs_without_others(
+                &text,
+                &AutoInput {
+                    fallback: "en",
+                    previous: None,
+                    english: &dict,
+                    user_words: &Default::default(),
+                    plugin_dir: Path::new("no-plugins"),
+                },
+            )
+            .into_iter()
+            .filter(|run| run.unexplained)
+            .map(|run| (run.start, run.end))
+            .collect();
+        assert_eq!(spans.len(), 1, "{spans:?}");
+
+        let mut state = DocumentState {
+            document: Document::new(&text, &PlainEnglish, &dict),
+            linter: harper_core::linting::LintGroup::new_curated(
+                dict.clone(),
+                harper_core::Dialect::American,
+            ),
+            unexplained: spans,
+            ..Default::default()
+        };
+        let diagnostics = state.generate_diagnostics(DiagnosticSeverity::Error);
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+        assert_eq!(
+            diagnostics[0].severity,
+            Some(tower_lsp_server::lsp_types::DiagnosticSeverity::HINT)
+        );
+        assert_eq!(diagnostics[0].range.start.line, 2);
+    }
+
+    /// The plugin of the set language is asked along with English: text it knows is not in a
+    /// language that is not installed.
+    #[test]
+    fn the_plugin_of_the_set_language_explains_text() {
+        let Some(dir) = install_echo() else { return };
+        let registry = PluginRegistry::new();
+        let dict = harper_core::spell::FstDictionary::curated();
+        let unexplained = |fallback: &str, text: &str| {
+            registry
+                .runs_without_others(
+                    text,
+                    &AutoInput {
+                        fallback,
+                        previous: None,
+                        english: &dict,
+                        user_words: &Default::default(),
+                        plugin_dir: &dir,
+                    },
+                )
+                .iter()
+                .any(|run| run.unexplained)
+        };
+
+        // Echo knows every word but "teh".
+        let french = "Nous avons regardé les fenêtres de cette maison hier soir.";
+        assert!(unexplained("en", french));
+        assert!(!unexplained("xx", french));
+        assert!(unexplained("xx", UNKNOWN_TO_ECHO));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The line and code of each diagnostic `harper-ls` publishes for a Markdown document. The
+    /// server runs as for an editor, because it asks its client for the settings.
+    async fn published(settings: serde_json::Value, text: &str) -> Vec<(u64, String)> {
+        use serde_json::{Value, json};
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, duplex, split};
+        use tower_lsp_server::{LspService, Server};
+
+        let (editor, server) = duplex(1 << 16);
+        let (read, write) = split(server);
+        let (service, socket) = LspService::new(|client| {
+            crate::backend::Backend::new(client, crate::config::Config::default())
+        });
+        tokio::spawn(Server::new(read, write, socket).serve(service));
+
+        let (from_server, mut to_server) = split(editor);
+        let mut from_server = BufReader::new(from_server);
+        let framed = |mut message: Value| {
+            message["jsonrpc"] = "2.0".into();
+            let body = message.to_string();
+            format!("Content-Length: {}\r\n\r\n{body}", body.len())
+        };
+        let initialize = framed(json!({
+            "id": 1, "method": "initialize", "params": { "capabilities": {} },
+        }));
+        to_server.write_all(initialize.as_bytes()).await.unwrap();
+
+        loop {
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                from_server.read_line(&mut line).await.unwrap();
+                if let Some(value) = line.strip_prefix("Content-Length: ") {
+                    length = value.trim().parse().unwrap();
+                } else if line.trim().is_empty() {
+                    break;
+                }
+            }
+            let mut body = vec![0; length];
+            from_server.read_exact(&mut body).await.unwrap();
+            let message: Value = serde_json::from_slice(&body).unwrap();
+
+            let answers = match message["method"].as_str() {
+                Some("textDocument/publishDiagnostics") => {
+                    return message["params"]["diagnostics"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|d| {
+                            let line = d["range"]["start"]["line"].as_u64().unwrap();
+                            (line, d["code"].as_str().unwrap_or_default().to_owned())
+                        })
+                        .collect();
+                }
+                Some("workspace/configuration") => {
+                    vec![json!({ "id": message["id"], "result": [{ "harper-ls": settings }] })]
+                }
+                Some(_) if !message["id"].is_null() => {
+                    vec![json!({ "id": message["id"], "result": null })]
+                }
+                None if message["id"] == 1 => vec![
+                    json!({ "method": "initialized", "params": {} }),
+                    json!({ "method": "textDocument/didOpen", "params": { "textDocument": {
+                        "uri": "untitled:note", "languageId": "markdown", "version": 1,
+                        "text": text,
+                    } } }),
+                ],
+                _ => Vec::new(),
+            };
+            for answer in answers {
+                to_server
+                    .write_all(framed(answer).as_bytes())
+                    .await
+                    .unwrap();
+            }
+        }
+    }
+
+    /// With a plugin language set, a paragraph that neither it nor English explains gets one
+    /// hint, and the rest of the document its lints.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_set_plugin_language_does_not_lint_unexplained_text() {
+        let Some(dir) = install_echo() else { return };
+        let text = format!("The dog and teh cat sat here.\n\n{UNKNOWN_TO_ECHO}\n");
+        let settings = serde_json::json!({
+            "language": "xx",
+            "pluginDirectory": dir,
+            "userDictPath": dir.join("dictionary.txt"),
+        });
+        let diagnostics = tokio::time::timeout(
+            std::time::Duration::from_secs(120),
+            published(settings, &text),
+        )
+        .await
+        .expect("diagnostics are published");
+        assert_eq!(
+            diagnostics,
+            [(0, "Teh".to_owned()), (2, "UnexplainedLanguage".to_owned())]
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A plugin file that is replaced, as `harper-cli plugin install` does with a new version, is
     /// loaded again instead of the old module being kept until a restart.
     #[test]
@@ -620,12 +995,42 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// A document in two languages: each linter reads all of it and keeps what it says about
+    /// its own stretches.
+    #[test]
+    fn each_language_keeps_the_lints_of_its_own_stretches() {
+        let Some(dir) = install_echo() else { return };
+        let registry = PluginRegistry::new();
+        let text =
+            "This is teh first sentence of the English paragraph in this note.\n\nteh teh dog";
+        let split = text.find("teh teh").unwrap();
+        let run = |start, end, language: &str| Run {
+            start,
+            end,
+            unexplained: false,
+            language: language.to_owned(),
+        };
+        let runs = [run(0, split, "en"), run(split, text.len(), "xx")];
+        let mut lints = registry
+            .linter_for("xx", &dir, "plain", &FlatConfig::default(), vec![], &[])
+            .unwrap()
+            .organized_lints(text);
+        keep_language(&mut lints, &runs, "xx");
+
+        assert!(lints.values().flatten().count() > 0);
+        assert!(lints.values().flatten().all(|l| l.span.start >= split));
+        assert_eq!(main_language(&runs, None, "en"), "en");
+        assert_eq!(main_language(&[], Some("xx"), "en"), "xx");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn detect_without_plugins_finds_nothing() {
         let registry = PluginRegistry::new();
-        assert_eq!(
-            registry.detect(GERMANISH, Path::new("/nonexistent-harper-dir")),
-            None
+        assert!(
+            registry
+                .ids(Path::new("/nonexistent-harper-dir"))
+                .is_empty()
         );
     }
 
