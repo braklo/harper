@@ -54,6 +54,7 @@
 	document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
 
 	let code = '';
+	let detecting = false;
 	let timer = null;
 	let asked = 0;
 
@@ -64,10 +65,14 @@
 		}
 		// Below the subject strip while it is there (see subject-strip.js).
 		const top = (globalThis.__harperStripHeight ?? 0) + 2;
+		// On the dark background the globe of automatic detection would hardly be seen.
+		const colors = detecting
+			? 'background: #fff; color: #374151; box-shadow: 0 0 0 1px #9ca3af;'
+			: 'background: #4b5563; color: #fff; opacity: 0.75;';
 		sheet.replaceSync(`
 			body::before {
 				content: "${code}"; position: fixed; top: ${top}px; right: 2px; z-index: 2147483645;
-				padding: 0 4px; border-radius: 3px; background: #4b5563; color: #fff; opacity: 0.75;
+				padding: 0 4px; border-radius: 3px; ${colors}
 				font: normal 600 10px/16px system-ui, sans-serif; white-space: nowrap; text-indent: 0;
 				letter-spacing: normal; text-transform: none; pointer-events: none; user-select: none;
 			}
@@ -99,6 +104,7 @@
 		// With English only there is no choice to show, and a missing module has its own sign.
 		const none = showLanguageBadge === false || installed.length === 0 || missing != null;
 		code = none ? '' : auto ? `${shown.toUpperCase()} \u{1F310}` : shown.toUpperCase();
+		detecting = auto;
 		render();
 	}
 
