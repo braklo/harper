@@ -22,6 +22,10 @@ export interface LanguageHost {
 	detect(language: string, text: string): Promise<number | null>;
 	/** What a plugin's language makes of the text, or `null` if it cannot be asked. */
 	unknownWords(language: string, text: string): Promise<UnknownWords | null>;
+	/** The same, but only from a plugin that looks the words up itself, each on its own, so that
+	 * the answer about a text holds for any part of it. `null` from one whose answer has to be
+	 * worked out from its lints. */
+	ownUnknownWords(language: string, text: string): Promise<UnknownWords | null>;
 	/** What English makes of the text. */
 	englishUnknownWords(text: string): Promise<{ words: number; unknown: [number, number][] }>;
 }
@@ -46,6 +50,12 @@ interface Sentence {
 	end: number;
 	paragraph: number;
 }
+
+/** A language that misses fewer words of a text explains it: one is a typo or a name. */
+const MIN_UNKNOWN_WORDS = 2;
+
+/** English that knows nothing, to ask the rules about the other languages alone. */
+const NO_ENGLISH = JSON.stringify({ words: 100, unknown: 100 });
 
 interface Evidence {
 	words: number;
@@ -84,22 +94,41 @@ export default class LanguageChoice {
 	}
 
 	/**
-	 * Whether any part of the text could be in a language that is not installed, judged by English
-	 * alone. It asks no plugin, so a host that checks everything in one language need not load the
-	 * others to find out that there is nothing to tell apart.
+	 * Whether any part of the text could be in a language that is not installed, judged by
+	 * `language`, the one the text is checked in, and by English. A part `language` explains cannot
+	 * be, whatever the others say, so English, which takes much more memory than a plugin, is asked
+	 * only about the rest, and no other plugin at all.
 	 */
-	async mayBeUnexplained(text: string): Promise<boolean> {
+	async mayBeUnexplained(text: string, language: string = ENGLISH): Promise<boolean> {
+		const own = language === ENGLISH ? null : await this.host.ownUnknownWords(language, text);
+		// As the rules count them: a word that only lacks its diacritics is a word of the language.
+		const missed = own?.unknown.filter((word) => !word.only_diacritics_missing);
+		const explainedByCount = (start: number, end: number) =>
+			missed != null &&
+			missed.filter((word) => word.start < end && word.end > start).length < MIN_UNKNOWN_WORDS;
+		// Before the rules are loaded: the WebAssembly module takes memory as well.
+		if (explainedByCount(0, Number.POSITIVE_INFINITY)) return false;
+
 		const wasm = await this.wasm();
 		const chars = [...text];
 		const sentences: Sentence[] = JSON.parse(wasm.language_sentences(text));
-		const parts = sentences.map((s) => chars.slice(s.start, s.end).join(''));
+		const parts = sentences.map(({ start, end }) => ({ start, end }));
 		for (const paragraph of new Set(sentences.map((s) => s.paragraph))) {
-			const own = sentences.filter((s) => s.paragraph === paragraph);
-			if (own.length > 1) {
-				parts.push(chars.slice(own[0].start, own[own.length - 1].end).join(''));
+			const inside = sentences.filter((s) => s.paragraph === paragraph);
+			if (inside.length > 1) {
+				parts.push({ start: inside[0].start, end: inside[inside.length - 1].end });
 			}
 		}
-		for (const part of parts) {
+		for (const { start, end } of parts) {
+			if (explainedByCount(start, end)) continue;
+			const part = chars.slice(start, end).join('');
+			const answer = language === ENGLISH ? null : await this.host.unknownWords(language, part);
+			if (answer != null) {
+				const evidence = JSON.parse(wasm.language_evidence(JSON.stringify(answer)));
+				if (!wasm.language_unexplained(NO_ENGLISH, JSON.stringify([[language, evidence]]), false)) {
+					continue;
+				}
+			}
 			const english = await this.english(wasm.language_without_code(part));
 			if (wasm.language_unexplained(english, '[]', false)) return true;
 		}

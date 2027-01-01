@@ -15,6 +15,7 @@ import {
 	LocalLinter,
 	type OtherLanguageText,
 	PluginLinter,
+	type UnknownWords,
 } from 'harper.js';
 
 /** What the background gives the checking. */
@@ -80,13 +81,25 @@ function choiceFor(source: LinterSource): LanguageChoice {
 		return linter instanceof PluginLinter ? linter : null;
 	};
 
+	// A sentence can be asked about twice: when looking for text in a language that is not
+	// installed, and when choosing its language. An older plugin has to lint it for the answer.
+	const answers = new Map<string, Promise<UnknownWords | null>>();
+	const unknownWords = async (language: string, text: string) =>
+		(await plugin(language))?.unknownWords(text, (...lints) =>
+			choice.unknownWordsFromLints(...lints),
+		) ?? null;
+
 	const host: LanguageHost = {
 		installed: source.installed,
 		detect: async (language, text) => (await plugin(language))?.detect(text) ?? null,
-		unknownWords: async (language, text) =>
-			(await plugin(language))?.unknownWords(text, (...lints) =>
-				choice.unknownWordsFromLints(...lints),
-			) ?? null,
+		unknownWords: (language, text) => {
+			const key = `${language}\n${text}`;
+			const answer = answers.get(key) ?? unknownWords(language, text);
+			answers.set(key, answer);
+			return answer;
+		},
+		ownUnknownWords: async (language, text) =>
+			(await plugin(language))?.ownUnknownWords(text) ?? null,
 		englishUnknownWords: async (text) =>
 			((await source.linter(ENGLISH)) as LocalLinter).englishUnknownWords(text),
 	};
@@ -177,7 +190,9 @@ async function runsIfUnexplained(
 ): Promise<LanguageRun[]> {
 	try {
 		const choice = choiceFor(source);
-		return (await choice.mayBeUnexplained(text)) ? await choice.languagesOf(text, language) : [];
+		return (await choice.mayBeUnexplained(text, language))
+			? await choice.languagesOf(text, language)
+			: [];
 	} catch (err) {
 		// The text is still checked in the set language.
 		console.error('Failed to tell the language of the text:', err);
