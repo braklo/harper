@@ -11,12 +11,16 @@ import {
 import isSubstack from '../isSubstack';
 import isWordPress from '../isWordPress';
 import ProtocolClient from '../ProtocolClient';
+import transmitsNoData from '../transmitsNoData';
 import { createGoogleDocsBridgeSync, isGoogleDocsPage } from './googleDocs';
 import { startLanguageBadge } from './languageBadge';
 
 if (isWordPress() || isSubstack()) {
 	ProtocolClient.setDomainEnabled(window.location.hostname, true, false);
 }
+
+// A package that declares it transmits no data offers no ratings and reports no actions.
+const analytics = transmitsNoData() ? null : __SUGGESTION_FEEDBACK__;
 
 const fw = new LintFramework(
 	(text, domain, options) => ProtocolClient.lint(text, domain, options),
@@ -27,22 +31,24 @@ const fw = new LintFramework(
 		getDelay: () => ProtocolClient.getDelay(),
 		openOptions: () => ProtocolClient.openOptions(),
 		addToUserDictionary: (words) => ProtocolClient.addToUserDictionary(words),
-		reportError: (lint: UnpackedLint, ruleId: string) =>
-			ProtocolClient.openReportError(lintContext(lint), ruleId, ''),
+		reportError: transmitsNoData()
+			? undefined
+			: (lint: UnpackedLint, ruleId: string) =>
+					ProtocolClient.openReportError(lintContext(lint), ruleId, ''),
 		feedback:
-			__SUGGESTION_FEEDBACK__ && __SUGGESTION_FEEDBACK__.starRatingOdds > 0
+			analytics && analytics.starRatingOdds > 0
 				? {
-						starRatingOdds: __SUGGESTION_FEEDBACK__.starRatingOdds,
-						contextForLint: __SUGGESTION_FEEDBACK__.includeContext ? lintContext : undefined,
+						starRatingOdds: analytics.starRatingOdds,
+						contextForLint: analytics.includeContext ? lintContext : undefined,
 						submit: ProtocolClient.submitSuggestionFeedback,
 					}
 				: undefined,
-		submitSuggestionAction: __SUGGESTION_FEEDBACK__?.suggestionActionsEnabled
+		submitSuggestionAction: analytics?.suggestionActionsEnabled
 			? (ruleId, action, lint) =>
 					ProtocolClient.submitSuggestionAction(
 						ruleId,
 						action,
-						__SUGGESTION_FEEDBACK__?.includeContext ? lintContext(lint) : undefined,
+						analytics.includeContext ? lintContext(lint) : undefined,
 					)
 			: undefined,
 		setRuleEnabled: async (ruleId, enabled) => {

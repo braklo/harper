@@ -74,6 +74,7 @@ import {
 	type UnitResponse,
 	type WeirpackMeta,
 } from '../protocol';
+import transmitsNoData from '../transmitsNoData';
 import { detectBrowserDialect } from './detectDialect';
 
 console.log('background is running');
@@ -785,6 +786,10 @@ async function handleOpenReportError(
 }
 
 async function handlePostFormData(req: PostFormDataRequest): Promise<PostFormDataResponse> {
+	if (transmitsNoData()) {
+		return { kind: 'postFormData', success: false };
+	}
+
 	const formData = new FormData();
 	for (const [key, value] of Object.entries(req.formData)) {
 		formData.append(key, value);
@@ -848,6 +853,7 @@ async function handleSubmitSuggestionAction(
 	const kind = 'submitSuggestionAction';
 	const { ruleId, action } = req;
 	if (
+		transmitsNoData() ||
 		!__SUGGESTION_FEEDBACK__?.suggestionActionsEnabled ||
 		typeof ruleId !== 'string' ||
 		!ruleId.trim() ||
@@ -871,6 +877,7 @@ async function handleSubmitSuggestionFeedback(
 	const kind = 'submitSuggestionFeedback';
 	const { ruleId, rating, comment } = req;
 	if (
+		transmitsNoData() ||
 		!__SUGGESTION_FEEDBACK__?.starRatingOdds ||
 		typeof ruleId !== 'string' ||
 		!ruleId.trim() ||
