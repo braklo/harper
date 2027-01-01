@@ -390,14 +390,10 @@ export default class PluginLinter implements Linter {
 	}
 
 	/**
-	 * Which words of `text` the plugin's language does not know, with offsets in characters.
-	 * A module that cannot say so itself (an older one) is asked to lint the text instead, and
-	 * `fromLints` (see `unknownWordsFromLints`) works the answer out, as the native hosts do.
+	 * Which words of `text` the plugin's language does not know, with offsets in characters, or
+	 * `null` if the module cannot say so itself (an older one).
 	 */
-	async unknownWords(
-		text: string,
-		fromLints: (text: string, lints: unknown[], languageName: string) => Promise<UnknownWords>,
-	): Promise<UnknownWords> {
+	async ownUnknownWords(text: string): Promise<UnknownWords | null> {
 		try {
 			const answer = await this.call<UnknownWords | null>('unknown_words', {
 				text,
@@ -414,6 +410,21 @@ export default class PluginLinter implements Linter {
 				throw e;
 			}
 		}
+		return null;
+	}
+
+	/**
+	 * Which words of `text` the plugin's language does not know, with offsets in characters.
+	 * A module that cannot say so itself is asked to lint the text instead, and `fromLints` (see
+	 * `unknownWordsFromLints`) works the answer out, as the native hosts do.
+	 */
+	async unknownWords(
+		text: string,
+		fromLints: (text: string, lints: unknown[], languageName: string) => Promise<UnknownWords>,
+	): Promise<UnknownWords> {
+		const answer = await this.ownUnknownWords(text);
+		if (answer != null) return answer;
+
 		const lints = await this.call<PluginLintWire[]>('lint', {
 			text,
 			format: 'plain',
