@@ -17,6 +17,9 @@ export type UnpackedLint = {
 	source: string;
 	/** A readable name of the rule, if it has one. */
 	rule_label?: string;
+	/** Set on the mark of a stretch in a language that is not installed, which is not a finding:
+	 * what its popup offers, in the language of the interface. */
+	unknown_language?: { list: string; list_url: string; settings: string };
 };
 
 export type UnpackedLintGroups = Record<string, UnpackedLint[]>;

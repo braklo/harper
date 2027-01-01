@@ -11,7 +11,7 @@
  */
 
 import type { PluginSource } from 'harper.js';
-import { bundledPlugins, findBundledPlugin } from './bundledPlugins';
+import { findBundledPlugin, readBundleIndex } from './bundledPlugins';
 
 const DB_NAME = 'harper-language-plugins';
 const STORE = 'plugins';
@@ -78,7 +78,7 @@ export async function removePlugin(id: string): Promise<void> {
 export async function listPlugins(): Promise<InstalledPlugin[]> {
 	const records = await run('readonly', (store) => store.getAll() as IDBRequest<StoredPlugin[]>);
 	const added: InstalledPlugin[] = records.map(({ bytes: _bytes, ...info }) => info);
-	const bundled: InstalledPlugin[] = bundledPlugins
+	const bundled: InstalledPlugin[] = (await readBundleIndex()).plugins
 		.filter((b) => !added.some((p) => p.id === b.id))
 		.map(({ id, name, version, size }) => ({ id, name, version, size, bundled: true }));
 	return [...added, ...bundled].sort((a, b) => a.name.localeCompare(b.name));
@@ -94,6 +94,6 @@ export async function getPluginSource(id: string): Promise<PluginSource | null> 
 		(store) => store.get(id) as IDBRequest<StoredPlugin | undefined>,
 	);
 	if (record != null) return record.bytes;
-	const bundled = findBundledPlugin(id);
+	const bundled = await findBundledPlugin(id);
 	return bundled == null ? null : chrome.runtime.getURL(bundled.file);
 }

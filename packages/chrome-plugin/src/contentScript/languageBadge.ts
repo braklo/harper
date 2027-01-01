@@ -1,11 +1,35 @@
+import { isCheckedEditor } from './skippedEditors';
+
 /** Storage key of the option that shows the active language next to the focused text field. */
 export const SHOW_LANGUAGE_BADGE_KEY = 'showLanguageBadge';
 
 const MARGIN = 2;
 
+/** How long after the last key or cursor move the language of the sentence is asked again. */
+const TYPING_DELAY = 500;
+
+/** How the label looks. The blue globe of a detected language is hard to see on dark grey. */
+const SET_LOOK = { background: '#4b5563', color: '#ffffff', opacity: '0.75', boxShadow: 'none' };
+const DETECTED_LOOK = {
+	background: '#ffffff',
+	color: '#374151',
+	opacity: '1',
+	boxShadow: '0 0 0 1px #9ca3af',
+};
+
+export interface Shown {
+	code: string;
+	label: string;
+	/** Whether the language is detected from the text, so that it changes with what is written. */
+	auto?: boolean;
+}
+
 let enabled = false;
 let siteEnabled = false;
-let language: { code: string; label: string } | null = null;
+let language: Shown | null = null;
+let typing: ReturnType<typeof setTimeout> | undefined;
+/** Counts the requests, so that a late answer for an earlier field or text is dropped. */
+let asked = 0;
 let target: HTMLElement | null = null;
 let host: HTMLElement | null = null;
 let box: HTMLDivElement | null = null;
@@ -17,24 +41,39 @@ let frame = 0;
  * the label (no language plugin installed, so there is nothing to tell apart).
  */
 export function startLanguageBadge(
-	getLanguage: () => Promise<{ code: string; label: string }>,
+	getLanguage: (field: HTMLElement | null) => Promise<Shown>,
 	isSiteEnabled: () => Promise<boolean>,
 ) {
-	const refreshLanguage = () =>
-		Promise.all([getLanguage(), isSiteEnabled()])
+	const refreshLanguage = () => {
+		const request = ++asked;
+		return Promise.all([getLanguage(target), isSiteEnabled()])
 			.then(([active, site]) => {
+				if (request !== asked) return;
 				language = active;
 				siteEnabled = site;
 				render();
 			})
 			.catch((err) => console.error('Failed to get the active language:', err));
+	};
+
+	const refreshAfterTyping = () => {
+		if (!enabled || target == null) return;
+		// Before the first answer it is not known whether the language is detected, and that answer
+		// may be for the text as it was when asked.
+		if (language != null && language.auto !== true) return;
+		clearTimeout(typing);
+		typing = setTimeout(refreshLanguage, TYPING_DELAY);
+	};
+	document.addEventListener('input', refreshAfterTyping, { capture: true });
+	document.addEventListener('selectionchange', refreshAfterTyping);
 
 	chrome.storage.local.get({ [SHOW_LANGUAGE_BADGE_KEY]: true }).then((items) => {
 		enabled = items[SHOW_LANGUAGE_BADGE_KEY] !== false;
+		// First the field, as its text says which language to show.
+		follow(document.activeElement);
 		if (enabled) {
 			refreshLanguage();
 		}
-		follow(document.activeElement);
 	});
 
 	chrome.storage.onChanged.addListener((changes, areaName) => {
@@ -51,7 +90,7 @@ export function startLanguageBadge(
 		}
 
 		// Set by the options page and by the keyboard shortcut that switches the language.
-		if (enabled && changes.language != null) {
+		if (enabled && (changes.language != null || changes.autoLanguage != null)) {
 			refreshLanguage();
 		}
 	});
@@ -78,16 +117,21 @@ function follow(element: EventTarget | null): void {
 	render();
 }
 
+/** Whether the element is a field Harper checks; next to any other the label would mislead. */
 function isTextField(element: HTMLElement): boolean {
 	if (element instanceof HTMLTextAreaElement) {
-		return !element.disabled && !element.readOnly;
+		return (
+			!element.disabled &&
+			!element.readOnly &&
+			element.getAttribute('data-enable-grammarly') !== 'false'
+		);
 	}
 
 	if (element instanceof HTMLInputElement) {
 		return element.type === 'text' && element.spellcheck && !element.disabled && !element.readOnly;
 	}
 
-	return element.isContentEditable;
+	return isCheckedEditor(element);
 }
 
 function schedule(): void {
@@ -125,6 +169,7 @@ function render(): void {
 	}
 	if (box!.textContent !== language.code) {
 		box!.textContent = language.code;
+		Object.assign(box!.style, language.auto === true ? DETECTED_LOOK : SET_LOOK);
 	}
 	const title = `Harper: ${language.label}`;
 	if (box!.title !== title) {
@@ -163,6 +208,8 @@ function create(): void {
 	// Outside <body>: in an editable body (e.g. an e-mail being written) it would become content.
 	host.setAttribute('contenteditable', 'false');
 	Object.assign(host.style, {
+		// A rule of the page for `[contenteditable]` applies to the label too.
+		all: 'initial',
 		position: 'fixed',
 		zIndex: '2147483646',
 		pointerEvents: 'none',
@@ -174,9 +221,6 @@ function create(): void {
 	Object.assign(box.style, {
 		padding: '0 4px',
 		borderRadius: '3px',
-		background: '#4b5563',
-		color: '#ffffff',
-		opacity: '0.75',
 		font: '600 10px/16px system-ui, sans-serif',
 		pointerEvents: 'none',
 		whiteSpace: 'nowrap',

@@ -3,12 +3,20 @@ import {
 	Dialect,
 	type LintConfig,
 	type Linter,
+	type LintOptions,
 	LocalLinter,
+	type OtherLanguageText,
 	PluginLinter,
 	unpackWeirpackBytes,
 } from 'harper.js';
-import { SuggestionAction, type UnpackedLintGroups, unpackLint } from 'lint-framework';
-import { defaultLanguage } from '../bundledPlugins';
+import {
+	SuggestionAction,
+	UNKNOWN_LANGUAGE_KIND,
+	type UnpackedLint,
+	type UnpackedLintGroups,
+	unpackLint,
+} from 'lint-framework';
+import { readBundleIndex } from '../bundledPlugins';
 import type { PopupState } from '../PopupState';
 import { getPluginSource, listPlugins } from '../pluginStore';
 import {
@@ -18,6 +26,8 @@ import {
 	type ClearIgnoredLintsRequest,
 	type ClearIgnoredLintsResponse,
 	createUnitResponse,
+	type DetectLanguageRequest,
+	type DetectLanguageResponse,
 	type GetActivationKeyResponse,
 	type GetConfigRequest,
 	type GetConfigResponse,
@@ -66,6 +76,7 @@ import {
 	type SetLanguageRequest,
 	type SetPluginDialectRequest,
 	type SetReviewedRequest,
+	type SetRuleEnabledRequest,
 	type SetUserDictionaryRequest,
 	type SubmitSuggestionActionRequest,
 	type SubmitSuggestionActionResponse,
@@ -75,6 +86,15 @@ import {
 	type WeirpackMeta,
 } from '../protocol';
 import transmitsNoData from '../transmitsNoData';
+import { LANGUAGE_LIST_URL, unknownLanguageTexts } from '../unknownLanguageTexts';
+import {
+	type Checked,
+	type LinterSource,
+	languageAtCursor,
+	lintAuto,
+	lintFixed,
+	type UnknownStretch,
+} from './autoLanguage';
 import { detectBrowserDialect } from './detectDialect';
 
 console.log('background is running');
@@ -207,7 +227,7 @@ let linterReady = getStartLanguage()
 		language = l;
 		await setDialect(await getDialect());
 		// Keep the language a new profile starts with, so it stays once the profile is not new.
-		if (!stored && defaultLanguage !== 'en') {
+		if (!stored && (await readBundleIndex()).defaultLanguage !== 'en') {
 			await chrome.storage.local.set({ language });
 		}
 	})
@@ -239,9 +259,18 @@ chrome.commands?.onCommand.addListener((command) => {
 	if (command !== 'switch-language') return;
 	linterReady = linterReady
 		.then(async () => {
-			const choices = ['en', ...(await listPlugins()).map((p) => p.id)];
-			const next = choices[(choices.indexOf(language) + 1) % choices.length];
-			if (next !== language) await setLanguage(next);
+			const installed = (await listPlugins()).map((p) => p.id);
+			const choices = ['en', ...installed, ...(installed.length > 0 ? ['auto'] : [])];
+			const current = (await getAutoLanguage()) ? 'auto' : language;
+			const next = choices[(choices.indexOf(current) + 1) % choices.length];
+			if (next === 'auto') {
+				// The set language stays: auto assumes it for a text too short to tell.
+				await chrome.storage.local.set({ autoLanguage: true });
+			} else {
+				await chrome.storage.local.set({ autoLanguage: false });
+				if (next !== language) await setLanguage(next);
+			}
+			await showLanguageOnIcon().catch((err) => console.error('Failed to show the language:', err));
 		})
 		.catch((err) => console.error('Failed to switch language:', err));
 });
@@ -275,6 +304,8 @@ function handleRequest(message: Request, sender?: chrome.runtime.MessageSender):
 			return handleGetStructuredConfig();
 		case 'setConfig':
 			return handleSetConfig(message);
+		case 'setRuleEnabled':
+			return handleSetRuleEnabled(message);
 		case 'getLintDescriptions':
 			return handleGetLintDescriptions(message);
 		case 'setDialect':
@@ -283,6 +314,8 @@ function handleRequest(message: Request, sender?: chrome.runtime.MessageSender):
 			return handleGetDialect(message);
 		case 'getLanguage':
 			return handleGetLanguage();
+		case 'detectLanguage':
+			return handleDetectLanguage(message);
 		case 'setLanguage':
 			return handleSetLanguage(message);
 		case 'setPluginDialect':
@@ -382,12 +415,20 @@ async function handleLint(
 	}
 
 	const isolateEnglish = req.options?.isolateEnglish === true || (await getIsolateEnglish());
-	const grouped = await linter.organizedLints(req.text, { ...req.options, isolateEnglish });
-	const unpackedEntries = await Promise.all(
-		Object.entries(grouped).map(async ([source, lints]) => {
-			const unpacked = await Promise.all(lints.map((lint) => unpackLint(req.text, lint, linter)));
+	const options = { ...req.options, isolateEnglish };
+	const unpackedBySource: UnpackedLintGroups = {};
+	const checked = await lintByLanguage(req.text, options);
+	for (const part of checked.parts) {
+		const labels = part.language === language ? ruleLabels : await getSideRuleLabels(part.language);
+		for (const [source, lints] of Object.entries(part.lints)) {
+			const unpacked = await Promise.all(
+				lints.map((lint) => unpackLint(req.text, lint, part.linter)),
+			);
 			for (const lint of unpacked) {
-				lint.rule_label = ruleLabels[source];
+				lint.rule_label = labels[source];
+				if (part.language !== language) {
+					lintLanguages.set(lint.context_hash, part.language);
+				}
 			}
 
 			// Free the lints
@@ -395,10 +436,16 @@ async function handleLint(
 				l.free();
 			});
 
-			return [source, unpacked] as const;
-		}),
-	);
-	const unpackedBySource = Object.fromEntries(unpackedEntries) as UnpackedLintGroups;
+			// Two languages may have a rule of the same name.
+			unpackedBySource[source] = [...(unpackedBySource[source] ?? []), ...unpacked];
+		}
+	}
+	if (checked.unknown.length > 0) {
+		const texts = await unknownLanguageTexts();
+		unpackedBySource[UNKNOWN_LANGUAGE_KIND] = checked.unknown.map((stretch) =>
+			unknownLanguageLint(req.text, stretch, texts),
+		);
+	}
 
 	// Every lint carries the checked text as its `source`. Sent with each one, a long text with
 	// many lints made a reply of thousands of copies (about 1 GB for 58,000 characters with
@@ -410,6 +457,110 @@ async function handleLint(
 	}
 
 	return { kind: 'lints', lints: unpackedBySource };
+}
+
+/** Says once, for a whole stretch of text, that no installed language can check it. */
+function unknownLanguageLint(
+	text: string,
+	{ start, end }: UnknownStretch,
+	texts: Awaited<ReturnType<typeof unknownLanguageTexts>>,
+): UnpackedLint {
+	return {
+		span: { start, end },
+		message_html: `<p>${texts['unknownLanguage.body']}</p>`,
+		problem_text: text.slice(start, end),
+		lint_kind: UNKNOWN_LANGUAGE_KIND as UnpackedLint['lint_kind'],
+		lint_kind_pretty: texts['unknownLanguage.title'],
+		suggestions: [],
+		context_hash: `unknown-language:${start}:${end}`,
+		source: text,
+		unknown_language: {
+			list: texts['unknownLanguage.list'],
+			list_url: LANGUAGE_LIST_URL,
+			settings: texts['unknownLanguage.settings'],
+		},
+	};
+}
+
+/** The lints of `text`, by the linter they come from: one, unless the language is not simply the
+ * set one. */
+async function lintByLanguage(text: string, options: LintOptions): Promise<Checked> {
+	// Without a plugin there is only English to check in, but text in another language is still
+	// worth telling apart.
+	const installed = (await listPlugins()).length > 0;
+	if (installed && (await getAutoLanguage())) {
+		return lintAuto(linterSource, text, language, options);
+	}
+	const other = installed ? await getOtherLanguageText() : 'check';
+	return lintFixed(linterSource, text, language, other, options);
+}
+
+async function getAutoLanguage(): Promise<boolean> {
+	const resp = await chrome.storage.local.get({ autoLanguage: false });
+	return resp.autoLanguage === true;
+}
+
+async function getOtherLanguageText(): Promise<OtherLanguageText> {
+	const { otherLanguageText } = await chrome.storage.local.get({ otherLanguageText: 'check' });
+	return otherLanguageText === 'skip' || otherLanguageText === 'accept-words'
+		? otherLanguageText
+		: 'check';
+}
+
+/** The linters of the languages other than the set one, built when a text first needs them. */
+const sideLinters = new Map<string, Promise<BuiltLinter>>();
+/** The language of each reported lint that is not of the set language, by its context hash. */
+const lintLanguages = new Map<string, string>();
+
+const linterSource: LinterSource = {
+	binary: () => createBinaryModuleFromUrl(chrome.runtime.getURL('./wasm/harper_wasm_bg.wasm')),
+	installed: async () => (await listPlugins()).map((p) => p.id),
+	linter: async (lang) => (lang === language ? linter : (await getSideLinter(lang)).linter),
+};
+
+function getSideLinter(lang: string): Promise<BuiltLinter> {
+	let built = sideLinters.get(lang);
+	if (built == null) {
+		built = getDialect().then((dialect) => buildLinter(lang, dialect));
+		sideLinters.set(lang, built);
+		// Try again next time.
+		built.catch(() => sideLinters.delete(lang));
+	}
+	return built;
+}
+
+async function getSideRuleLabels(lang: string): Promise<Record<string, string>> {
+	return (await getSideLinter(lang)).ruleLabels;
+}
+
+function dropSideLinters() {
+	const dropped = [...sideLinters.values()];
+	sideLinters.clear();
+	for (const built of dropped) {
+		built.then(({ linter: side }) => side.dispose()).catch(() => {});
+	}
+}
+
+// A side linter is configured when it is built, so a change of the settings drops it.
+chrome.storage.onChanged.addListener((changes, areaName) => {
+	if (areaName !== 'local') {
+		return;
+	}
+	if (changes.autoLanguage != null) {
+		showLanguageOnIcon().catch((err) => console.error('Failed to show the language:', err));
+	}
+	const settings = ['language', 'dialect', 'lintConfig', 'userDictionary', WEIRPACKS_KEY];
+	if (Object.keys(changes).some((key) => settings.includes(key.split(':')[0]))) {
+		dropSideLinters();
+	}
+});
+
+async function handleDetectLanguage(req: DetectLanguageRequest): Promise<DetectLanguageResponse> {
+	await ensureLinterReady();
+	const detected = (await getAutoLanguage())
+		? await languageAtCursor(linterSource, req.text, req.cursor, language)
+		: language;
+	return { kind: 'detectLanguage', language: detected };
 }
 
 async function resetLinterIfPersistedStateWasCleared(): Promise<void> {
@@ -478,13 +629,35 @@ async function handleSetConfig(req: SetConfigRequest): Promise<UnitResponse> {
 	return createUnitResponse();
 }
 
+async function handleSetRuleEnabled(req: SetRuleEnabledRequest): Promise<UnitResponse> {
+	await ensureLinterReady();
+	const lang = lintLanguages.get(req.contextHash ?? '') ?? language;
+	if (lang === language) {
+		await setLintConfig({ ...(await getLintConfig()), [req.ruleId]: req.enabled });
+	} else {
+		const { linter: side } = await getSideLinter(lang);
+		await side.setLintConfig({
+			...(await getLintConfig(side, lang)),
+			[req.ruleId]: req.enabled,
+		});
+		await chrome.storage.local.set({
+			[languageKey('lintConfig', lang)]: await side.getLintConfigAsJSON(),
+		});
+	}
+
+	return createUnitResponse();
+}
+
 async function handleGetLanguage(): Promise<GetLanguageResponse> {
 	await ensureLinterReady();
 	const plugin = linter instanceof PluginLinter ? linter : null;
+	const installed = await listPlugins();
 	return {
 		kind: 'getLanguage',
 		language,
-		installed: await listPlugins(),
+		auto: await getAutoLanguage(),
+		installed,
+		missing: await missingLanguage(installed),
 		dialects: plugin == null ? [] : (await plugin.info()).dialects,
 		dialect: plugin == null ? null : await plugin.getPluginDialect(),
 	};
@@ -584,8 +757,17 @@ async function handleClearIgnoredLints(
 
 async function handleIgnoreLint(req: IgnoreLintRequest): Promise<UnitResponse> {
 	await ensureLinterReady();
-	await linter.ignoreLintHash(BigInt(req.contextHash));
-	await setIgnoredLints(await linter.exportIgnoredLints());
+	const lang = lintLanguages.get(req.contextHash) ?? language;
+	if (lang === language) {
+		await linter.ignoreLintHash(BigInt(req.contextHash));
+		await setIgnoredLints(await linter.exportIgnoredLints());
+	} else {
+		const { linter: side } = await getSideLinter(lang);
+		await side.ignoreLintHash(BigInt(req.contextHash));
+		await chrome.storage.local.set({
+			[languageKey('ignoredLints', lang)]: await side.exportIgnoredLints(),
+		});
+	}
 
 	return createUnitResponse();
 }
@@ -1009,9 +1191,9 @@ async function setLintConfig(lintConfig: LintConfig): Promise<void> {
 }
 
 /** Get the lint configuration from permanent storage. */
-async function getLintConfig(): Promise<LintConfig> {
-	const json = await linter.getLintConfigAsJSON();
-	const key = languageKey('lintConfig');
+async function getLintConfig(of: Linter = linter, lang = language): Promise<LintConfig> {
+	const json = await of.getLintConfigAsJSON();
+	const key = languageKey('lintConfig', lang);
 	const resp = await chrome.storage.local.get({ [key]: json });
 	return JSON.parse(resp[key]);
 }
@@ -1032,19 +1214,19 @@ async function setIgnoredLints(state: string): Promise<void> {
 }
 
 /** Get the ignored lint state from permanent storage. */
-async function getIgnoredLints(): Promise<string> {
-	const key = languageKey('ignoredLints');
+async function getIgnoredLints(of: Linter = linter, lang = language): Promise<string> {
+	const key = languageKey('ignoredLints', lang);
 	const resp = await chrome.storage.local.get([key, 'ignoredLints']);
 	if (typeof resp[key] === 'string') return resp[key];
 
 	// Builds before per-language lists kept a plugin's list under the plain key. Such a list is a
 	// JSON array; the English list is an object. Take it over for this plugin language.
-	if (language !== 'en' && isPluginIgnoredLints(resp.ignoredLints)) {
+	if (lang !== 'en' && isPluginIgnoredLints(resp.ignoredLints)) {
 		await chrome.storage.local.set({ [key]: resp.ignoredLints });
 		return resp.ignoredLints;
 	}
 
-	return linter.exportIgnoredLints();
+	return of.exportIgnoredLints();
 }
 
 function isPluginIgnoredLints(json: unknown): json is string {
@@ -1060,13 +1242,13 @@ function isPluginIgnoredLints(json: unknown): json is string {
  * Load the stored ignored suggestions into the linter. A list the linter cannot read (left by an
  * older build) is skipped, so it cannot stop the linter, or a language switch, from coming up.
  */
-async function loadIgnoredLints(): Promise<void> {
-	const stored = await getIgnoredLints();
+async function loadIgnoredLints(of: Linter, lang: string): Promise<void> {
+	const stored = await getIgnoredLints(of, lang);
 	try {
-		await linter.importIgnoredLints(stored);
+		await of.importIgnoredLints(stored);
 	} catch (err) {
 		console.warn(
-			`Harper: skipping stored ignored suggestions the '${language}' linter cannot read:`,
+			`Harper: skipping stored ignored suggestions the '${lang}' linter cannot read:`,
 			err,
 		);
 	}
@@ -1124,47 +1306,75 @@ async function setHotkey(hotkey: Hotkey) {
 	await chrome.storage.local.set({ hotkey: hotkey });
 }
 
-async function initializeLinter(dialect: Dialect) {
-	if (linter != null) {
-		linter.dispose();
+type BuiltLinter = {
+	linter: Linter;
+	/** `en` if the plugin asked for is not installed. */
+	language: string;
+	ruleLabels: Record<string, string>;
+};
+
+/** A linter for `lang`, set up as the user configured that language. */
+async function buildLinter(
+	lang: string,
+	dialect: Dialect,
+	created?: (linter: Linter, language: string) => void,
+): Promise<BuiltLinter> {
+	const plugin = lang === 'en' ? null : await getPluginSource(lang);
+	if (lang !== 'en' && plugin == null) {
+		console.warn(`Harper: the language plugin '${lang}' is not installed; using English.`);
+		lang = 'en';
 	}
 
-	const plugin = language === 'en' ? null : await getPluginSource(language);
-	if (language !== 'en' && plugin == null) {
-		console.warn(`Harper: the language plugin '${language}' is not installed; using English.`);
-		language = 'en';
-	}
-
+	let built: Linter;
 	if (plugin != null) {
-		linter = new PluginLinter({ plugin });
+		built = new PluginLinter({ plugin });
 	} else {
-		linter = new LocalLinter({
+		built = new LocalLinter({
 			binary: createBinaryModuleFromUrl(chrome.runtime.getURL('./wasm/harper_wasm_bg.wasm')),
 			dialect,
 		});
 	}
 
-	ruleLabels = {};
-	if (linter instanceof PluginLinter) {
-		await linter.setPluginDialect(await getPluginDialect(linter));
-		ruleLabels = await linter.getRuleLabels();
+	created?.(built, lang);
+
+	let labels: Record<string, string> = {};
+	if (built instanceof PluginLinter) {
+		await built.setPluginDialect(await getPluginDialect(built, lang));
+		labels = await built.getRuleLabels();
 	}
 
 	await Promise.all([
-		loadIgnoredLints(),
-		getUserDictionary().then((u) => linter.importWords(u)),
-		getLintConfig().then((c) => linter.setLintConfig(c)),
+		loadIgnoredLints(built, lang),
+		getUserDictionary().then((u) => built.importWords(u)),
+		getLintConfig(built, lang).then((c) => built.setLintConfig(c)),
 		// Weirpacks are Weir rules for English.
-		language === 'en' ? loadStoredWeirpacksIntoLinter() : Promise.resolve(),
+		lang === 'en' ? loadStoredWeirpacksIntoLinter(built) : Promise.resolve(),
 	]);
 
-	await linter.setup();
+	await built.setup();
+	return { linter: built, language: lang, ruleLabels: labels };
+}
+
+async function initializeLinter(dialect: Dialect) {
+	if (linter != null) {
+		linter.dispose();
+	}
+	dropSideLinters();
+
+	ruleLabels = {};
+	// Requests that do not wait for `linterReady` must see the new linter while it is being set up,
+	// not the disposed one.
+	({ ruleLabels } = await buildLinter(language, dialect, (built, lang) => {
+		linter = built;
+		language = lang;
+	}));
 	await showLanguageOnIcon().catch((err) => console.error('Failed to show the language:', err));
 }
 
 /**
  * Show the active language on the toolbar button, so it can be seen where no label is shown next
  * to the field (Thunderbird's compose window). With English only there is nothing to tell apart.
+ * A stored language without its plugin is marked, so falling back to English does not go unnoticed.
  */
 async function showLanguageOnIcon(): Promise<void> {
 	if (chrome.action?.setBadgeText == null) {
@@ -1174,20 +1384,41 @@ async function showLanguageOnIcon(): Promise<void> {
 	const installed = await listPlugins();
 	const name =
 		language === 'en' ? 'English' : (installed.find((p) => p.id === language)?.name ?? language);
-	await chrome.action.setBadgeText({ text: installed.length === 0 ? '' : language.toUpperCase() });
-	await chrome.action.setBadgeBackgroundColor({ color: '#4b5563' });
+	const auto = installed.length > 0 && (await getAutoLanguage());
+	// A globe, as the button cuts off anything longer than three letters.
+	const code = auto ? '\u{1F310}' : language.toUpperCase();
+	await chrome.action.setBadgeText({ text: installed.length === 0 ? '' : code });
+	// The blue globe is hard to see on the grey that the codes have.
+	await chrome.action.setBadgeBackgroundColor({ color: auto ? '#ffffff' : '#4b5563' });
 	const manifest = chrome.runtime.getManifest();
 	const title = manifest.action?.default_title ?? manifest.name;
-	await chrome.action.setTitle({ title: installed.length === 0 ? title : `Harper: ${name}` });
+	const shown = auto ? `automatic (${name} for short text)` : name;
+	await chrome.action.setTitle({ title: installed.length === 0 ? title : `Harper: ${shown}` });
+
+	const missing = await missingLanguage(installed);
+	if (missing != null) {
+		await chrome.action.setBadgeText({ text: '!' });
+		await chrome.action.setBadgeBackgroundColor({ color: '#b45309' });
+		await chrome.action.setTitle({
+			title: `Harper: the language plugin '${missing}' is not installed; checking English`,
+		});
+	}
+}
+
+/** The stored language if no plugin for it is installed, or else `null`. */
+async function missingLanguage(installed: { id: string }[]): Promise<string | null> {
+	const { language: stored } = await chrome.storage.local.get({ language: null });
+	if (typeof stored !== 'string' || stored === 'en') return null;
+	return installed.some((p) => p.id === stored) ? null : stored;
 }
 
 /**
  * The stored dialect of the plugin's language if the plugin still has it, else the plugin's
  * default, else its first dialect; `null` for a plugin without dialects.
  */
-async function getPluginDialect(plugin: PluginLinter): Promise<string | null> {
+async function getPluginDialect(plugin: PluginLinter, lang = language): Promise<string | null> {
 	const { dialects, default_dialect } = await plugin.info();
-	const key = languageKey('dialect');
+	const key = languageKey('dialect', lang);
 	const stored = (await chrome.storage.local.get(key))[key];
 	const known = (id: unknown) => dialects.some((d) => d.id === id);
 	if (known(stored)) return stored as string;
@@ -1196,20 +1427,21 @@ async function getPluginDialect(plugin: PluginLinter): Promise<string | null> {
 }
 
 /** The storage key for a per-language setting: English keeps the plain name. */
-function languageKey(name: string): string {
-	return language === 'en' ? name : `${name}:${language}`;
+function languageKey(name: string, lang = language): string {
+	return lang === 'en' ? name : `${name}:${lang}`;
 }
 
 /**
- * The language to start with: the one stored, or else the build's default language
- * (`HARPER_DEFAULT_LANGUAGE`, English unless set) in a new profile. A profile that has run Harper
+ * The language to start with: the one stored, or else the package's default language
+ * (`plugins/index.json`, English unless set) in a new profile. A profile that has run Harper
  * before (`installedOn` is set) and has no language stored was checking English, and keeps it.
  * Read it before `setInstalledOnIfMissing`.
  */
 async function getStartLanguage(): Promise<{ language: string; stored: boolean }> {
 	const resp = await chrome.storage.local.get({ language: null, installedOn: null });
 	if (typeof resp.language === 'string') return { language: resp.language, stored: true };
-	return { language: resp.installedOn == null ? defaultLanguage : 'en', stored: false };
+	const isNew = resp.installedOn == null;
+	return { language: isNew ? (await readBundleIndex()).defaultLanguage : 'en', stored: false };
 }
 
 /**
@@ -1470,11 +1702,11 @@ async function getStoredWeirpacks(): Promise<StoredWeirpack[]> {
 	return Array.isArray(value) ? value : [];
 }
 
-async function loadStoredWeirpacksIntoLinter(): Promise<void> {
+async function loadStoredWeirpacksIntoLinter(of: Linter): Promise<void> {
 	const weirpacks = await getStoredWeirpacks();
 	for (const weirpack of weirpacks) {
 		try {
-			const failures = await linter.loadWeirpackFromBytes(base64ToBytes(weirpack.bytesBase64));
+			const failures = await of.loadWeirpackFromBytes(base64ToBytes(weirpack.bytesBase64));
 			if (failures !== undefined) {
 				console.error(`Stored Weirpack ${weirpack.name} failed tests`, failures);
 			}

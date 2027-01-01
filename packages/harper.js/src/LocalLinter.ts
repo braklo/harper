@@ -85,6 +85,13 @@ export default class LocalLinter implements Linter {
 		return inner.apply_suggestion(text, lint, suggestion);
 	}
 
+	/** The words of `text` English counts and the ones it does not know, the user's own words
+	 * included, with offsets in characters. */
+	async englishUnknownWords(text: string): Promise<{ words: number; unknown: [number, number][] }> {
+		const inner = await this.inner;
+		return JSON.parse(inner.english_unknown_words(text));
+	}
+
 	async isLikelyEnglish(text: string): Promise<boolean> {
 		const inner = await this.inner;
 		return inner.is_likely_english(text);

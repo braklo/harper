@@ -3,8 +3,10 @@ import type { BrowserContext, Page } from '@playwright/test';
 import { expect, test } from './fixtures';
 import {
 	assertPageHasNHighlights,
+	clickHarperHighlight,
 	getBackground,
 	getExtensionId,
+	getHarperHighlights,
 	getTextarea,
 	replaceEditorContent,
 } from './testUtils';
@@ -59,6 +61,20 @@ test('a new installation checks the bundled language', async ({ page }) => {
 	await expectOneSlovakTypo(page);
 });
 
+test('text in a language that is not installed is explained in the bundled language', async ({
+	page,
+}) => {
+	test.skip(LANGUAGE !== 'sk', 'only the Slovak texts are part of the extension');
+	await page.goto(TEST_PAGE_URL);
+	await replaceEditorContent(
+		getTextarea(page),
+		'Heute ist das Wetter wirklich sehr schön und warm.',
+	);
+	await expect(getHarperHighlights(page).first()).toBeVisible({ timeout: 60_000 });
+	expect(await clickHarperHighlight(page)).toBe(true);
+	await expect(page.locator('.harper-popup')).toContainText('Jazyk nie je nainštalovaný');
+});
+
 test.describe('bundled language plugin', () => {
 	test.skip(({ browserName }) => browserName === 'firefox', 'Uses the background service worker.');
 	test.skip(LANGUAGE == null, 'needs a build with a bundled plugin (HARPER_TEST_BUNDLED_LANGUAGE)');
@@ -80,12 +96,13 @@ test.describe('bundled language plugin', () => {
 	test('a plugin the user adds replaces the bundled one until it is removed', async ({
 		context,
 		page,
+		pathToExtension,
 	}) => {
 		// The same file the build bundled, now added by the user.
 		await openOptions(context, page);
 		await page.setInputFiles(
 			'#language-plugin-file',
-			path.join(import.meta.dirname, `../build/plugins/harper-${LANGUAGE}.wasm`),
+			path.join(pathToExtension, `plugins/harper-${LANGUAGE}.wasm`),
 		);
 		const row = languageRow(page, `(${LANGUAGE},`);
 		await expect(row).toContainText('replaces the one included in the extension', {
@@ -98,6 +115,31 @@ test.describe('bundled language plugin', () => {
 		await expect(row).not.toContainText('replaces');
 		expect(await stored(context, 'language')).toBe(LANGUAGE);
 		await expectOneSlovakTypo(page);
+	});
+
+	test('the new profile keeps the bundled language after the background restarts', async ({
+		context,
+		page,
+	}) => {
+		await expect.poll(() => stored(context, 'language'), { timeout: 60_000 }).toBe(LANGUAGE);
+		await restartBackground(context, page);
+		expect(await storedLanguageFromPage(page)).toBe(LANGUAGE);
+		await expectOneSlovakTypo(page);
+	});
+
+	test('a stored language without its plugin is reported', async ({ context, page }) => {
+		const background = await getBackground(context);
+		await background.evaluate(() => chrome.storage.local.set({ language: 'xx' }));
+		await restartBackground(context, page);
+		await expect(page.locator('#language-missing')).toContainText('“xx” is not installed', {
+			timeout: 60_000,
+		});
+		expect(await storedLanguageFromPage(page)).toBe('xx');
+		expect(await page.evaluate(() => chrome.action.getBadgeText({}))).toBe('!');
+
+		await page.evaluate(() => chrome.storage.local.set({ popupState: { page: 'main' } }));
+		await page.goto(`chrome-extension://${await getExtensionId(context)}/popup.html`);
+		await expect(page.getByRole('alert')).toContainText('“xx” is not installed');
 	});
 
 	test('a stored language wins over the default', async ({ context, page }) => {

@@ -6,7 +6,7 @@ use std::time::Duration;
 use harper_core::linting::Lint;
 use harper_plugin_api::{
     ABI_VERSION, LintRequest, PluginConfig, PluginInfo, PluginLint, Request, Response, RuleGroup,
-    plugin_to_lint,
+    UnknownWords, plugin_to_lint,
 };
 use serde::de::DeserializeOwned;
 use wasmtime::{
@@ -257,6 +257,46 @@ impl LoadedPlugin {
             text: text.to_owned(),
             english_ratio,
         })
+    }
+
+    /// Which words of `text` the plugin's language does not know. A plugin that cannot say so
+    /// itself (an older one) is asked to lint the text instead, and the answer is worked out
+    /// from its lints.
+    pub fn unknown_words(&self, text: &str, user_words: Option<&[String]>) -> Result<UnknownWords> {
+        let user_words = user_words.map(<[String]>::to_vec);
+        let asked = self.send::<Option<UnknownWords>>(&Request::UnknownWords {
+            text: text.to_owned(),
+            user_words: user_words.clone(),
+        });
+        match asked {
+            // As with lints: a word that does not lie within the text is dropped.
+            Ok(Some(mut answer)) => {
+                let len = text.chars().count();
+                answer.unknown.retain(|w| w.start <= w.end && w.end <= len);
+                Ok(answer)
+            }
+            // `None`: the plugin cannot tell. `invalid request`: it is older than the method and
+            // does not know it. Any other failure is a failure, not a reason to lint instead.
+            Ok(None) => self.unknown_words_from_lints(text, user_words),
+            Err(Error::Plugin(e)) if e.starts_with("invalid request") => {
+                self.unknown_words_from_lints(text, user_words)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn unknown_words_from_lints(
+        &self,
+        text: &str,
+        user_words: Option<Vec<String>>,
+    ) -> Result<UnknownWords> {
+        let mut request = LintRequest::plain(text);
+        request.user_words = user_words;
+        Ok(UnknownWords::from_lints(
+            text,
+            &self.lint(&request)?,
+            &self.info.name,
+        ))
     }
 
     /// Calls `f` with every word the plugin knows, in the plugin's order, asking for
