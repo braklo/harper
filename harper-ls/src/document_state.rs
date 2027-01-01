@@ -4,12 +4,13 @@ use crate::diagnostics::{
     unexplained_to_diagnostics,
 };
 use crate::plugins::{PluginLinter, keep_language};
-use crate::pos_conv::range_to_span;
+use crate::pos_conv::{range_to_span, span_to_range};
 use harper_core::language_choice::{ENGLISH, Run};
 use harper_core::linting::{Lint, LintGroup};
 use harper_core::spell::{MergedDictionary, MutableDictionary};
-use harper_core::{Document, IgnoredLints, TokenKind, remove_overlaps_map};
+use harper_core::{Document, IgnoredLints, Span, TokenKind, remove_overlaps_map};
 use harper_core::{Lrc, Token};
+use serde::Serialize;
 use std::collections::BTreeMap;
 use tower_lsp_server::lsp_types::{
     CodeActionOrCommand, Command, Diagnostic, Hover, HoverContents, MarkedString, MarkupContent,
@@ -21,6 +22,14 @@ use tower_lsp_server::lsp_types::{
 pub struct Mixed {
     pub runs: Vec<Run>,
     pub plugins: Vec<(String, PluginLinter)>,
+}
+
+/// A part of a document and the language it is checked in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LanguageRange {
+    /// `None` for text that is not checked, because no installed language explains it.
+    pub language: Option<String>,
+    pub range: Range,
 }
 
 pub struct DocumentState {
@@ -113,6 +122,56 @@ impl DocumentState {
         }
 
         lints
+    }
+
+    /// The language of each part of the document, in order. The parts cover the whole document,
+    /// and two neighbouring ones differ in their language. `None` before its first update.
+    pub fn language_ranges(&self) -> Option<Vec<LanguageRange>> {
+        let source = self.document.get_full_content();
+        let whole = [(0, source.len(), self.language.as_deref()?)];
+        let runs: Vec<(usize, usize, &str)> = match &self.mixed {
+            // A document too long to be checked is kept without its text.
+            Some(mixed) if !source.is_empty() => mixed
+                .runs
+                .iter()
+                .map(|run| (run.start, run.end, run.language.as_str()))
+                .collect(),
+            _ => whole.to_vec(),
+        };
+
+        // Where the parts start: each run, and each unexplained stretch inside one.
+        let mut parts: Vec<(usize, Option<&str>)> = Vec::new();
+        for (start, end, language) in runs {
+            parts.push((start, Some(language)));
+            for &(from, to) in &self.unexplained {
+                if from < end && start < to {
+                    parts.push((from.max(start), None));
+                    if to < end {
+                        parts.push((to, Some(language)));
+                    }
+                }
+            }
+        }
+        // Of two that start at the same place, the first one is empty.
+        parts.dedup_by(|next, kept| {
+            let empty = next.0 == kept.0;
+            if empty {
+                *kept = *next;
+            }
+            empty
+        });
+        parts.dedup_by_key(|part| part.1);
+
+        let ends = parts.iter().skip(1).map(|part| part.0);
+        let ranges = parts
+            .iter()
+            .zip(ends.chain([source.len()]))
+            .map(|(&(start, language), end)| LanguageRange {
+                language: language.map(str::to_owned),
+                range: span_to_range(source, Span::new(start, end)),
+            })
+            .collect();
+        Some(ranges)
     }
 
     pub fn generate_diagnostics(&mut self, severity: DiagnosticSeverity) -> Vec<Diagnostic> {
@@ -264,11 +323,12 @@ impl Default for DocumentState {
 
 #[cfg(test)]
 mod tests {
+    use harper_core::language_choice::Run;
     use harper_core::linting::{Lint, LintGroup, Linter};
     use harper_core::{Document, Span};
     use tower_lsp_server::lsp_types::{HoverContents, MarkedString, MarkupKind, Position};
 
-    use super::DocumentState;
+    use super::{DocumentState, Mixed};
     use crate::config::DiagnosticSeverity;
 
     struct FlagFirstThree;
@@ -387,5 +447,93 @@ mod tests {
                 .generate_hover(Position::new(0, 5), Some(MarkupKind::PlainText))
                 .is_none()
         );
+    }
+
+    fn state(text: &str) -> DocumentState {
+        DocumentState {
+            document: Document::new_plain_english_curated(text),
+            language: Some("en".to_owned()),
+            ..Default::default()
+        }
+    }
+
+    /// Each part as `language line:character-line:character`.
+    fn parts(state: &DocumentState) -> Vec<String> {
+        state
+            .language_ranges()
+            .unwrap()
+            .into_iter()
+            .map(|part| {
+                let (start, end) = (part.range.start, part.range.end);
+                format!(
+                    "{} {}:{}-{}:{}",
+                    part.language.as_deref().unwrap_or("?"),
+                    start.line,
+                    start.character,
+                    end.line,
+                    end.character
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_document_in_one_language_is_one_part() {
+        assert_eq!(parts(&state("One.\n\nTwo.")), ["en 0:0-2:4"]);
+        assert_eq!(parts(&state("")), ["en 0:0-0:0"]);
+    }
+
+    #[test]
+    fn unexplained_text_has_no_language() {
+        let mut state = state("One.\n\nDeux.\n\nThree.");
+        state.unexplained = vec![(6, 13)];
+        assert_eq!(parts(&state), ["en 0:0-2:0", "? 2:0-4:0", "en 4:0-4:6"]);
+        state.unexplained = vec![(0, 6), (6, 19)];
+        assert_eq!(parts(&state), ["? 0:0-4:6"]);
+    }
+
+    #[test]
+    fn a_mixed_document_has_a_part_for_each_stretch() {
+        let run = |start, end, language: &str, unexplained| Run {
+            start,
+            end,
+            language: language.to_owned(),
+            unexplained,
+        };
+        // The emoji is one character, but two in the positions of the protocol.
+        let mut state = state("🎉 One. Dva. Deux. Drei.");
+        state.mixed = Some(Mixed {
+            runs: vec![
+                run(0, 7, "en", false),
+                run(7, 12, "sk", false),
+                run(12, 18, "en", true),
+                run(18, 23, "sk", true),
+            ],
+            plugins: Vec::new(),
+        });
+        state.unexplained = vec![(12, 18), (18, 23)];
+        assert_eq!(parts(&state), ["en 0:0-0:8", "sk 0:8-0:13", "? 0:13-0:24"]);
+    }
+
+    /// The text of a document over `maxFileLength` is not kept.
+    #[test]
+    fn a_document_without_its_text_has_its_main_language() {
+        let mut state = state("");
+        state.language = Some("sk".to_owned());
+        state.mixed = Some(Mixed {
+            runs: vec![Run {
+                start: 0,
+                end: 9,
+                language: "en".to_owned(),
+                unexplained: false,
+            }],
+            plugins: Vec::new(),
+        });
+        assert_eq!(parts(&state), ["sk 0:0-0:0"]);
+    }
+
+    #[test]
+    fn a_document_has_no_language_before_its_first_update() {
+        assert!(DocumentState::default().language_ranges().is_none());
     }
 }

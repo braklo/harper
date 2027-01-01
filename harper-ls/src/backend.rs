@@ -1006,6 +1006,7 @@ impl LanguageServer for Backend {
                         "HarperAddToFileDict".to_owned(),
                         "HarperOpen".to_owned(),
                         "HarperIgnoreLint".to_owned(),
+                        "HarperDocumentLanguages".to_owned(),
                     ],
                     ..Default::default()
                 }),
@@ -1286,6 +1287,18 @@ impl LanguageServer for Backend {
                 drop(doc_lock);
 
                 self.publish_diagnostics_immediately(&uri).await;
+            }
+            "HarperDocumentLanguages" => {
+                let Ok(uri) = first.parse() else {
+                    error!("Unable to parse URL from command: {first}");
+                    return Ok(None);
+                };
+
+                let doc_lock = self.doc_state.lock().await;
+                return Ok(doc_lock
+                    .get(&uri)
+                    .and_then(|doc_state| doc_state.language_ranges())
+                    .and_then(|ranges| serde_json::to_value(ranges).ok()));
             }
             _ => (),
         }
