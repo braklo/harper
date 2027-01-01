@@ -165,6 +165,19 @@ export default class TextFieldRange {
 			height = field.offsetHeight;
 		}
 
+		// A single-line input centers its line vertically, while the mirror (a block) puts it at
+		// the top. Making the mirror's line as tall as the input's content box centers it too.
+		if (field instanceof HTMLInputElement) {
+			const computed = window.getComputedStyle(field);
+			const contentHeight =
+				height -
+				Number.parseFloat(computed.paddingTop) -
+				Number.parseFloat(computed.paddingBottom) -
+				Number.parseFloat(computed.borderTopWidth) -
+				Number.parseFloat(computed.borderBottomWidth);
+			if (contentHeight > 0) mirror.style.lineHeight = `${contentHeight}px`;
+		}
+
 		Object.assign(mirror.style, {
 			top: `${(fieldRect.top + scrollTop) / zoom}px`,
 			left: `${(fieldRect.left + scrollLeft) / zoom}px`,
