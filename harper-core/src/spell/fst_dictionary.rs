@@ -8,8 +8,10 @@ use fst::{IntoStreamer, Map as FstMap, Streamer, map::StreamWithState};
 use hashbrown::HashMap;
 use levenshtein_automata::{DFA, LevenshteinAutomatonBuilder};
 
-use super::{CanonicalWordId, Dictionary, FuzzyMatchResult, MutableDictionary};
-use crate::{CharString, CharStringExt, DictWordMetadata};
+use super::{
+    CanonicalWordId, Dictionary, FuzzyMatchResult, MutableDictionary, sorted_words::SortedWords,
+};
+use crate::{CharString, CharStringExt, DictWordMetadata, edit_distance::TranspositionPattern};
 
 /// An immutable dictionary allowing for very fast spellchecking.
 ///
@@ -20,6 +22,8 @@ pub struct FstDictionary {
     mutable_dict: Arc<MutableDictionary>,
     /// Used for fuzzy-finding the WordId of words or metadata
     word_map: FstMap<Vec<u8>>,
+    /// Used instead of the FST beyond [`EXPECTED_DISTANCE`]
+    sorted_words: SortedWords,
 }
 
 const EXPECTED_DISTANCE: u8 = 3;
@@ -33,6 +37,8 @@ thread_local! {
     // collection of builders and the associated edit distance here.
     // Currently, the edit distance we use is three, but a value that does not exist in this
     // collection will create a new builder of that distance and push it to the collection.
+    // Builders grow steeply with the distance: the one for four takes 64 MB and more than half a
+    // second to create, so `FstDictionary` searches `SortedWords` at that distance instead.
     static AUTOMATON_BUILDERS: RefCell<Vec<(u8, LevenshteinAutomatonBuilder)>> = RefCell::new(vec![(
         EXPECTED_DISTANCE,
         LevenshteinAutomatonBuilder::new(EXPECTED_DISTANCE, TRANSPOSITION_COST_ONE),
@@ -97,9 +103,13 @@ impl FstDictionary {
         #[cfg(target_arch = "wasm32")]
         let (word_map, mutable_dict) = (build_fst(), build_mutable());
 
+        let sorted_words =
+            SortedWords::new(words.iter().map(|(word_chars, _)| word_chars.as_slice()));
+
         FstDictionary {
             mutable_dict: Arc::new(mutable_dict),
             word_map,
+            sorted_words,
         }
     }
 
@@ -113,12 +123,49 @@ impl FstDictionary {
         words.sort_unstable();
         words.dedup();
 
-        let word_map = build_word_map(words.into_iter());
+        let word_map = build_word_map(words.iter().copied());
+        let sorted_words = SortedWords::new(words.into_iter());
 
         FstDictionary {
             mutable_dict,
             word_map,
+            sorted_words,
         }
+    }
+
+    /// Finds the words within `max_distance` of `query` and records their distances.
+    fn collect_matches(
+        &self,
+        query: &str,
+        max_distance: u8,
+        best_distances: &mut HashMap<u64, u8>,
+    ) {
+        let query_chars: CharString = query.chars().collect();
+
+        // An edit changes the length by at most one, so nothing can match a longer query. The size
+        // of an automaton grows with the length of its query, up to gigabytes for a long run of
+        // letters.
+        if query_chars.len() > self.sorted_words.longest_len() + max_distance as usize {
+            return;
+        }
+
+        // Beyond the expected distance, the builder of the automata is very expensive.
+        if max_distance > EXPECTED_DISTANCE
+            && let Some(pattern) = TranspositionPattern::new(&query_chars)
+        {
+            merge_best_distances(
+                best_distances,
+                self.sorted_words.search(&pattern, max_distance),
+            );
+            return;
+        }
+
+        let dfa = build_dfa(max_distance, query);
+        let mut word_ids_stream = self.word_map.search_with_state(&dfa).into_stream();
+        merge_best_distances(
+            best_distances,
+            stream_distances_vec(&mut word_ids_stream, &dfa),
+        );
     }
 }
 
@@ -218,28 +265,16 @@ impl Dictionary for FstDictionary {
         let misspelled_lower = misspelled_word_string.to_lowercase();
         let is_already_lower = misspelled_lower == misspelled_word_string;
 
-        // Actual FST search
-        let dfa = build_dfa(max_distance, &misspelled_word_string);
-        let mut word_ids_stream = self.word_map.search_with_state(&dfa).into_stream();
-        let upper_dists = stream_distances_vec(&mut word_ids_stream, &dfa);
-
-        // Merge the two results, keeping the smallest distance when both DFAs match.
+        // Merge the two searches, keeping the smallest distance when both match.
         // The uppercase and lowercase searches can return different result counts, so
-        // we can't simply zip the vectors without losing matches.
+        // we can't simply zip the results without losing matches.
         let mut best_distances = HashMap::<u64, u8>::new();
 
-        merge_best_distances(&mut best_distances, upper_dists);
+        self.collect_matches(&misspelled_word_string, max_distance, &mut best_distances);
 
-        // Only build the lowercase DFA when the query is not already lowercase.
+        // Only search for the lowercase form when the query is not already lowercase.
         if !is_already_lower {
-            let dfa_lowercase = build_dfa(max_distance, &misspelled_lower);
-            let mut word_ids_lowercase_stream = self
-                .word_map
-                .search_with_state(&dfa_lowercase)
-                .into_stream();
-            let lower_dists = stream_distances_vec(&mut word_ids_lowercase_stream, &dfa_lowercase);
-
-            merge_best_distances(&mut best_distances, lower_dists);
+            self.collect_matches(&misspelled_lower, max_distance, &mut best_distances);
         }
 
         let mut merged = Vec::with_capacity(best_distances.len());
@@ -355,6 +390,53 @@ mod tests {
             &FstDictionary::curated().mutable_dict,
             &MutableDictionary::curated()
         ));
+    }
+
+    /// The words at a distance of four are found without an automaton; they have to be the ones an
+    /// automaton would find.
+    #[test]
+    fn distance_four_agrees_with_an_automaton() {
+        let dict = FstDictionary::curated();
+        let builder = levenshtein_automata::LevenshteinAutomatonBuilder::new(4, true);
+
+        for query in [
+            "corteouseunss",
+            "Lierudbain",
+            "JMEIHLCAN",
+            "naïvetly",
+            "a",
+            "blabbermouthsss",
+        ] {
+            let lower = query.to_lowercase();
+            let dfas = [builder.build_dfa(query), builder.build_dfa(&lower)];
+            let expected = dict
+                .words_iter()
+                .filter_map(|word| {
+                    let word = word.to_string();
+                    let distance = dfas.iter().map(|dfa| dfa.eval(&word).to_u8()).min()?;
+                    (1..=4).contains(&distance).then_some((word, distance))
+                })
+                .sorted_unstable_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)))
+                .collect_vec();
+
+            assert!(!expected.is_empty(), "{query}");
+            assert_eq!(fuzzy_matches(&*dict, query, 4, usize::MAX), expected);
+        }
+    }
+
+    #[test]
+    fn words_longer_than_any_match_have_no_matches() {
+        let (_, dict) = test_dictionaries(&["cat", "banana"]);
+
+        for distance in 1..=4 {
+            let reachable = format!("banana{}", "x".repeat(distance as usize));
+            assert_eq!(
+                fuzzy_matches(&dict, &reachable, distance, 10),
+                [("banana".to_string(), distance)]
+            );
+            assert!(fuzzy_matches(&dict, &format!("{reachable}x"), distance, 10).is_empty());
+            assert!(fuzzy_matches(&dict, &"x".repeat(100_000), distance, 10).is_empty());
+        }
     }
 
     #[test]
