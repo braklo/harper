@@ -119,6 +119,28 @@ test.describe('language label next to the field', () => {
 		}
 	});
 
+	test('keeps its size on a page that styles editable elements', async ({ context, page }) => {
+		const { options } = await installPlugin(context);
+		await options.close();
+
+		await page.bringToFront();
+		await page.goto(TEST_PAGE_URL);
+		const editor = getTextarea(page);
+		await editor.click();
+		const badge = page.locator('harper-language-badge');
+		await expect(badge).toHaveCount(1, { timeout: 15000 });
+		const plain = await badge.boundingBox();
+
+		await page.addStyleTag({
+			content: '[contenteditable] { width: 100%; padding: 12px; border: 2px solid red; }',
+		});
+		await editor.blur();
+		await expect(badge).toHaveCount(0);
+		await editor.click();
+		await expect(badge).toHaveCount(1);
+		expect(await badge.boundingBox()).toEqual(plain);
+	});
+
 	test('writes nothing to the page while nothing changes', async ({ context, page }) => {
 		const { options } = await installPlugin(context);
 		await options.close();

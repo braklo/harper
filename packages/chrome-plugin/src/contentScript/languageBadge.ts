@@ -194,6 +194,8 @@ function create(): void {
 	// Outside <body>: in an editable body (e.g. an e-mail being written) it would become content.
 	host.setAttribute('contenteditable', 'false');
 	Object.assign(host.style, {
+		// A rule of the page for `[contenteditable]` applies to the label too.
+		all: 'initial',
 		position: 'fixed',
 		zIndex: '2147483646',
 		pointerEvents: 'none',
