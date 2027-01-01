@@ -5,7 +5,9 @@ use crate::diagnostics::{
 };
 use crate::plugins::{PluginLinter, keep_language};
 use crate::pos_conv::{range_to_span, span_to_range};
-use harper_core::language_choice::{ENGLISH, Run};
+use harper_core::language_choice::{
+    ENGLISH, Run, document_without_words, without_words, words_of_others,
+};
 use harper_core::linting::{Lint, LintGroup};
 use harper_core::spell::{MergedDictionary, MutableDictionary};
 use harper_core::{Document, IgnoredLints, Span, TokenKind, remove_overlaps_map};
@@ -100,7 +102,13 @@ impl DocumentState {
         let mut lints = if english {
             let temp = self.linter.config.clone();
             self.linter.config.fill_with_curated();
-            let lints = self.linter.organized_lints(&self.document);
+            let others = self.words_of_others(ENGLISH);
+            let lints = if others.is_empty() {
+                self.linter.organized_lints(&self.document)
+            } else {
+                let document = document_without_words(&self.document, &others, &self.dict);
+                self.linter.organized_lints(&document)
+            };
             self.linter.config = temp;
             lints
         } else {
@@ -108,11 +116,13 @@ impl DocumentState {
         };
 
         if let Some(mixed) = &self.mixed {
-            // Every linter reads the whole document, so that markup and sentences stay what
-            // they are; only what it says about its own language counts.
+            // Every linter gets the whole document, so that markup and sentences stay what they
+            // are, without the words of paragraphs it has no say in; of what it says, only that
+            // about its own language counts.
             keep_language(&mut lints, &mixed.runs, ENGLISH);
-            let text = self.document.get_full_string();
             for (language, plugin) in &mixed.plugins {
+                let others = self.words_of_others(language);
+                let text = without_words(self.document.get_source(), &others);
                 let mut own = plugin.organized_lints(&text);
                 keep_language(&mut own, &mixed.runs, language);
                 for (rule, list) in own {
@@ -172,6 +182,13 @@ impl DocumentState {
             })
             .collect();
         Some(ranges)
+    }
+
+    /// The words the linter of `language` can skip; none in a document in one language.
+    fn words_of_others(&self, language: &str) -> Vec<Span<char>> {
+        self.mixed.as_ref().map_or_else(Vec::new, |mixed| {
+            words_of_others(self.document.get_tokens(), &mixed.runs, language)
+        })
     }
 
     pub fn generate_diagnostics(&mut self, severity: DiagnosticSeverity) -> Vec<Diagnostic> {

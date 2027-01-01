@@ -4,7 +4,7 @@ use harper_comments::comment_regions;
 use hashbrown::HashMap;
 
 use harper_core::{
-    language_choice::{ENGLISH, Run},
+    language_choice::{ENGLISH, Run, document_without_words, without_words, words_of_others},
     linting::{Lint, LintGroup, LintKind},
     parsers::MarkdownOptions,
     remove_overlaps_map,
@@ -191,11 +191,19 @@ pub fn lint_one_input(
                     }
                 };
 
+                // The words the linter of a language can skip, in an input in several languages.
+                let several = plugins.len() + usize::from(english) > 1;
+                let others = |id: &str| match &runs {
+                    Some(runs) if several => words_of_others(doc.get_tokens(), runs, id),
+                    _ => Vec::new(),
+                };
+
                 // Run the linters, getting back a map of rule name -> lints
                 let mut named_lints = BTreeMap::new();
                 if english {
                     // Create the Lint Group from which we will lint this input, using the combined dictionary and the specified dialect
-                    let mut lint_group = LintGroup::new_curated(merged_dictionary.into(), *dialect);
+                    let mut lint_group =
+                        LintGroup::new_curated(merged_dictionary.clone().into(), *dialect);
 
                     for pack in weirpacks {
                         let pack_group = pack.to_lint_group()?;
@@ -205,23 +213,30 @@ pub fn lint_one_input(
                     // Turn specified rules on or off
                     configure_lint_group(&mut lint_group, only, ignore);
 
-                    named_lints = lint_group.organized_lints(&doc);
-                    if !plugins.is_empty() {
+                    let skip = others(ENGLISH);
+                    named_lints = if skip.is_empty() {
+                        lint_group.organized_lints(&doc)
+                    } else {
+                        let own = document_without_words(&doc, &skip, &merged_dictionary);
+                        lint_group.organized_lints(&own)
+                    };
+                    if several {
                         keep_language(&mut named_lints, runs.as_deref(), ENGLISH);
                     }
                 }
                 for plugin in &plugins {
-                    // Every linter reads the whole input, so that markup and sentences stay
-                    // what they are; only what it says about its own language counts.
+                    // Every linter gets the whole input, so that markup and sentences stay what
+                    // they are, without the words of paragraphs it has no say in; of what it
+                    // says, only that about its own language counts.
                     let mut lints = plugin.organized_lints(
-                        &doc.get_full_string(),
+                        &without_words(doc.get_source(), &others(&plugin.id())),
                         format.unwrap_or("plain"),
                         regions.as_deref(),
                         &file_words_of(&plugin.id()),
                         plugin.rule_config(only, ignore)?,
                     )?;
                     filter_rules(&mut lints, only, ignore);
-                    if english || plugins.len() > 1 {
+                    if several {
                         keep_language(&mut lints, runs.as_deref(), &plugin.id());
                     }
                     for (rule, list) in lints {
