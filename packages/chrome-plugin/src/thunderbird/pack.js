@@ -92,6 +92,11 @@ fs.copyFileSync(
 	path.join(here, 'subject-strip.js'),
 	path.join(stage, 'thunderbird-subject-strip.js'),
 );
+// The label with the language at the cursor (see language-label.js).
+fs.copyFileSync(
+	path.join(here, 'language-label.js'),
+	path.join(stage, 'thunderbird-language-label.js'),
+);
 // The hidden page through which the background script lints the subject (see background.js).
 fs.copyFileSync(path.join(here, 'lint-relay.js'), path.join(stage, 'thunderbird-lint-relay.js'));
 fs.writeFileSync(

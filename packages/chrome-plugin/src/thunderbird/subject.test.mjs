@@ -75,3 +75,14 @@ test('leaves out text in a language that is not installed', () => {
 		['stastni'],
 	);
 });
+
+test('says when the subject is not checked, and names its language', () => {
+	const { subjectUnchecked, subjectLanguage } = context.harperSubject;
+	assert.equal(subjectUnchecked({ Language: [{ unknown_language: {} }] }), true);
+	assert.equal(subjectUnchecked({ Spelling: [{}] }), false);
+	assert.equal(subjectUnchecked(undefined), false);
+	const installed = [{ id: 'sk' }];
+	assert.equal(subjectLanguage({ auto: true, installed, missing: null }, 'sk'), 'SK·A');
+	assert.equal(subjectLanguage({ auto: false, installed, missing: null }, 'en'), 'EN');
+	assert.equal(subjectLanguage({ auto: true, installed: [], missing: null }, 'en'), '');
+});

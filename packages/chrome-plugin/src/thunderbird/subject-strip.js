@@ -27,6 +27,7 @@
 	const TEXT = uiLanguage.startsWith('sk')
 		? {
 				title: (n) => `Harper – kontrola predmetu (${n})`,
+				unchecked: 'Harper – predmet sa nekontroluje, chýba jazykový modul',
 				show: 'Zobraziť ▾',
 				hide: 'Skryť ▴',
 				remove: (problem) => `odstrániť „${problem}“`,
@@ -34,6 +35,7 @@
 			}
 		: {
 				title: (n) => `Harper – subject check (${n})`,
+				unchecked: 'Harper – the subject is not checked, no language module for it',
 				show: 'Show ▾',
 				hide: 'Hide ▴',
 				remove: (problem) => `remove “${problem}”`,
@@ -43,7 +45,7 @@
 	const sheet = new CSSStyleSheet();
 	document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
 
-	let state = { subject: '', findings: [] };
+	let state = { subject: '', findings: [], unchecked: false, language: '' };
 	let open = false;
 	let hovered = -1;
 	let port = null;
@@ -122,24 +124,37 @@
 	}
 
 	function render() {
+		draw();
+		// The language label in the corner of the body sits below the strip (language-label.js).
+		const shown = state.findings.length > 0 || state.unchecked;
+		globalThis.__harperStripHeight = shown ? STRIP_HEIGHT : 0;
+		globalThis.__harperLabelRender?.();
+	}
+
+	function draw() {
 		const n = state.findings.length;
+		// With no findings there is nothing to list, only possibly that the subject is not checked.
 		if (n === 0) {
 			open = false;
-			sheet.replaceSync('');
-			return;
+			if (!state.unchecked) {
+				sheet.replaceSync('');
+				return;
+			}
 		}
+		const language = state.language ? `  ·  ${state.language}` : '';
+		const title = n === 0 ? TEXT.unchecked : `${TEXT.title(n)}${language}`;
 		const font = 'system-ui, sans-serif';
 		const c = isDarkBody() ? DARK : LIGHT;
 		let css = `
 			html::before {
-				content: ${cssString(TEXT.title(n))}; display: block; position: sticky; top: 0;
+				content: ${cssString(title)}; display: block; position: sticky; top: 0;
 				z-index: 2147483646; box-sizing: border-box; height: ${STRIP_HEIGHT}px; padding: 0 12px;
 				overflow: hidden; white-space: nowrap; font: 12.5px/${STRIP_HEIGHT - 1}px ${font};
-				background: ${c.strip}; color: ${c.text}; border-bottom: 1px solid ${c.line}; cursor: pointer;
+				background: ${c.strip}; color: ${c.text}; border-bottom: 1px solid ${c.line}; cursor: ${n === 0 ? 'default' : 'pointer'};
 				user-select: none;
 			}
 			html::after {
-				content: ${cssString(open ? TEXT.hide : TEXT.show)}; position: fixed; top: 0; right: 12px;
+				content: ${cssString(n === 0 ? '' : open ? TEXT.hide : TEXT.show)}; position: fixed; top: 0; right: 12px;
 				z-index: 2147483647; font: 12.5px/${STRIP_HEIGHT - 1}px ${font}; color: ${c.text};
 				opacity: 0.75; cursor: pointer; user-select: none;
 			}
@@ -249,7 +264,12 @@
 	window.addEventListener('resize', () => open && render());
 
 	function update(msg) {
-		state = { subject: msg.subject ?? '', findings: msg.findings ?? [] };
+		state = {
+			subject: msg.subject ?? '',
+			findings: msg.findings ?? [],
+			unchecked: msg.unchecked ?? false,
+			language: msg.language ?? '',
+		};
 		hovered = -1;
 		render();
 	}
