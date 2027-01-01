@@ -23,6 +23,7 @@ mod merged_dictionary;
 mod mutable_dictionary;
 // Public so that other languages can expand their own word lists and annotations.
 pub mod rune;
+mod sorted_words;
 mod suggestion_hints;
 mod surrounding_words;
 mod trie_dictionary;
