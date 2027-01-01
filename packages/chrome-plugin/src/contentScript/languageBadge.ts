@@ -57,7 +57,10 @@ export function startLanguageBadge(
 	};
 
 	const refreshAfterTyping = () => {
-		if (!enabled || target == null || language?.auto !== true) return;
+		if (!enabled || target == null) return;
+		// Before the first answer it is not known whether the language is detected, and that answer
+		// may be for the text as it was when asked.
+		if (language != null && language.auto !== true) return;
 		clearTimeout(typing);
 		typing = setTimeout(refreshLanguage, TYPING_DELAY);
 	};
@@ -66,10 +69,11 @@ export function startLanguageBadge(
 
 	chrome.storage.local.get({ [SHOW_LANGUAGE_BADGE_KEY]: true }).then((items) => {
 		enabled = items[SHOW_LANGUAGE_BADGE_KEY] !== false;
+		// First the field, as its text says which language to show.
+		follow(document.activeElement);
 		if (enabled) {
 			refreshLanguage();
 		}
-		follow(document.activeElement);
 	});
 
 	chrome.storage.onChanged.addListener((changes, areaName) => {

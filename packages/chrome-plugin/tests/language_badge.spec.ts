@@ -211,6 +211,58 @@ test.describe('language label next to the field', () => {
 		await expect(badge).toHaveAttribute('data-language', id.toUpperCase(), { timeout: 15000 });
 	});
 
+	test('follows text that was there before the first answer', async ({ context, page }) => {
+		const background = await getBackground(context);
+		await installPlugin(context);
+		await background.evaluate(async () => {
+			await chrome.storage.local.set({ autoLanguage: true });
+			// As right after the browser starts: the first answer takes longer than typing a sentence.
+			const get = chrome.storage.local.get.bind(chrome.storage.local) as (
+				...args: unknown[]
+			) => Promise<Record<string, unknown>>;
+			chrome.storage.local.get = (async (...args: unknown[]) => {
+				if (JSON.stringify(args).includes('domainStatus ')) {
+					await new Promise((resolve) => setTimeout(resolve, 2000));
+				}
+				return get(...args);
+			}) as typeof chrome.storage.local.get;
+		});
+
+		await page.bringToFront();
+		await page.goto(TEST_PAGE_URL);
+		const editor = getTextarea(page);
+		await editor.click();
+		await page.waitForTimeout(500);
+		const badge = page.locator('harper-language-badge');
+		await expect(badge).toHaveCount(0);
+		await editor.fill('This is a sentence in English.');
+		await expect(badge).toHaveAttribute('data-language', 'EN \u{1F310}', { timeout: 15000 });
+	});
+
+	test('detects the language of a field that had focus from the start', async ({
+		context,
+		page,
+	}) => {
+		const background = await getBackground(context);
+		await installPlugin(context);
+		await background.evaluate(() => chrome.storage.local.set({ autoLanguage: true }));
+
+		await page.route(TEST_PAGE_URL, (route) =>
+			route.fulfill({
+				contentType: 'text/html',
+				body: `<!doctype html><textarea>This is a sentence in English.</textarea>
+					<script>document.querySelector('textarea').focus();</script>`,
+			}),
+		);
+		await page.bringToFront();
+		await page.goto(TEST_PAGE_URL);
+		await expect(page.locator('harper-language-badge')).toHaveAttribute(
+			'data-language',
+			'EN \u{1F310}',
+			{ timeout: 15000 },
+		);
+	});
+
 	test('adds no label to a document that is edited as a whole', async ({ context, page }) => {
 		const { options } = await installPlugin(context);
 		await options.close();
