@@ -184,9 +184,15 @@ pub fn choose(
     };
     // The language knows most of the words, so it is this one; but not when English knows even
     // those it does not: "Nice!", "I agree". Unless only diacritics are missing: "Dam to" is
-    // Slovak.
+    // Slovak. English may miss one word too, a typo or a name, if the language misses at least
+    // two more: "As requested I have rewriten the PR."
     let unless_english = |language: &str, k: Evidence| {
-        let is_english = k.unknown > 0 && english.unknown == 0 && !k.only_diacritics_missing;
+        let english_knows_more = match english.unknown {
+            0 => k.unknown > 0,
+            1 => k.unknown >= 3,
+            _ => false,
+        };
+        let is_english = english_knows_more && !k.only_diacritics_missing;
         if is_english { ENGLISH } else { language }.to_owned()
     };
     // The language knows few of the words. Another candidate may know more of them, unless
@@ -608,6 +614,9 @@ pub fn accounts_for(evidence: Evidence) -> bool {
 /// English has to miss at least three words and half of them all, which keeps English with a
 /// few typos or names out. In a longer text two fifths are enough: English knows many of the
 /// short words of French or Spanish.
+///
+/// English counts no words in a script other than Latin, so a text in Cyrillic or Greek is never
+/// unexplained. No word of it is reported as misspelled either.
 pub fn unexplained(english: Evidence, evidence: &[(String, Evidence)], surroundings: bool) -> bool {
     let Evidence { words, unknown, .. } = english;
     let half = unknown * 2 >= words;
@@ -793,6 +802,7 @@ pub fn languages_of(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::spell::FstDictionary;
 
     fn hints(fallback: &str, detected: &[(&str, f32)]) -> Hints {
         Hints {
@@ -869,6 +879,35 @@ mod tests {
         let h = hints("sk", &[]);
         assert_eq!(choose(&h, 2, e(2, 0), &ev(&[("sk", e(2, 2))])), "en");
         assert_eq!(choose(&h, 2, e(2, 0), &ev(&[("sk", e(2, 1))])), "en");
+    }
+
+    #[test]
+    fn short_english_with_a_typo_in_a_slovak_field_is_english() {
+        // Slovak knows "As", "I", "the" and "PR", which is most of the words.
+        let text = "As requested I have rewriten the PR.";
+        let english = english_evidence(text, &*crate::spell::FstDictionary::curated());
+        assert_eq!(english, e(7, 1));
+        let h = hints("sk", &[]);
+        assert_eq!(choose(&h, 7, english, &ev(&[("sk", e(7, 3))])), "en");
+        // The same where the language is not the one to assume but the one of the field so far.
+        let mut h = hints("de", &[]);
+        h.previous = Some("sk".into());
+        assert_eq!(choose(&h, 7, english, &ev(&[("sk", e(7, 3))])), "en");
+    }
+
+    #[test]
+    fn slovak_with_english_words_stays_slovak() {
+        let h = hints("sk", &[]);
+        // A Slovak note full of English names: English misses one word, Slovak two.
+        assert_eq!(choose(&h, 6, e(6, 1), &ev(&[("sk", e(6, 2))])), "sk");
+        // English misses two, so they are hardly typos.
+        assert_eq!(choose(&h, 9, e(9, 2), &ev(&[("sk", e(9, 4))])), "sk");
+        // Everything Slovak misses is its own, written without diacritics.
+        let sk = Evidence {
+            only_diacritics_missing: true,
+            ..e(7, 3)
+        };
+        assert_eq!(choose(&h, 7, e(7, 1), &ev(&[("sk", sk)])), "sk");
     }
 
     #[test]
@@ -1215,7 +1254,7 @@ mod tests {
         );
     }
 
-    /// A text in a language nobody has, one word per number of `xq`, among `known` English words.
+    /// What English makes of a text with this many words it does not know and it knows.
     fn foreign(unknown: usize, known: usize) -> Evidence {
         e(unknown + known, unknown)
     }
@@ -1234,6 +1273,21 @@ mod tests {
         assert!(unexplained(foreign(1, 1), &[], true));
         assert!(!unexplained(foreign(1, 2), &[], true));
         assert!(!unexplained(foreign(0, 0), &[], true));
+    }
+
+    #[test]
+    fn a_text_in_another_script_has_no_words_to_tell_by() {
+        let dictionary = FstDictionary::curated();
+        for text in [
+            "Това е първото изречение тук.",
+            "Αυτή είναι η πρώτη πρόταση εδώ.",
+        ] {
+            let english = english_evidence(text, &*dictionary);
+            assert_eq!(english.words, 0, "{text}");
+            assert!(!unexplained(english, &[], false));
+        }
+        let latin = english_evidence("Đây là câu đầu tiên.", &*dictionary);
+        assert!(unexplained(latin, &[], false));
     }
 
     #[test]
@@ -1264,8 +1318,8 @@ mod tests {
 
     #[test]
     fn a_text_in_a_language_nobody_has_is_one_unexplained_run() {
-        // Fake English knows every ASCII word, so the text has letters of its own.
-        let text = "Това е първото изречение тук. Да, добре. This is English.";
+        // Fake English knows every ASCII word, so every word of the text has a letter of its own.
+        let text = "Đây là câu đầu tiên. Vâng, đúng. This is English.";
         let mut fake = Fake {
             asked: Vec::new(),
             all: true,
