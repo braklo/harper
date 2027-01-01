@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, test } from 'vitest';
 import { binary } from './binaries/binary';
 import LocalLinter from './LocalLinter';
 import LanguageChoice, { type LanguageHost } from './languageChoice';
-import PluginLinter from './PluginLinter';
+import PluginLinter, { type UnknownWords } from './PluginLinter';
 
 // `just test-harperjs` builds the `echo` example plugin of harper-plugin-api into this file.
 const ECHO_URL = '/test-fixtures/echo.wasm';
@@ -16,23 +16,47 @@ beforeAll(async () => {
 /** A language that knows the words of a short list, beside English. */
 const SLOVAK = new Set(['dnes', 'je', 'veľmi', 'pekne', 'a', 'slnečno', 'vonku', 'idem', 'von']);
 
+function slovakUnknownWords(text: string): UnknownWords {
+	const unknown: UnknownWords['unknown'] = [];
+	let words = 0;
+	for (const match of text.matchAll(/\p{L}+/gu)) {
+		words++;
+		const word = match[0].toLowerCase();
+		if (!SLOVAK.has(word)) {
+			unknown.push({
+				start: match.index,
+				end: match.index + word.length,
+				only_diacritics_missing: word === 'velmi' || word === 'slnecno',
+			});
+		}
+	}
+	return { words, unknown };
+}
+
 function host(): LanguageHost {
 	const english = new LocalLinter({ binary });
 	return {
 		installed: async () => ['sk'],
 		detect: async () => null,
-		unknownWords: async (_language, text) => {
-			const unknown: { start: number; end: number }[] = [];
-			let words = 0;
-			for (const match of text.matchAll(/\p{L}+/gu)) {
-				words++;
-				if (!SLOVAK.has(match[0].toLowerCase())) {
-					unknown.push({ start: match.index, end: match.index + match[0].length });
-				}
-			}
-			return { words, unknown };
-		},
+		unknownWords: async (_language, text) => slovakUnknownWords(text),
+		ownUnknownWords: async (_language, text) => slovakUnknownWords(text),
 		englishUnknownWords: (text) => english.englishUnknownWords(text),
+	};
+}
+
+/** A host that writes down what English is asked about. */
+function listeningHost(): { host: LanguageHost; asked: string[] } {
+	const asked: string[] = [];
+	const own = host();
+	return {
+		asked,
+		host: {
+			...own,
+			englishUnknownWords: (text) => {
+				asked.push(text);
+				return own.englishUnknownWords(text);
+			},
+		},
 	};
 }
 
@@ -62,12 +86,54 @@ describe('LanguageChoice', () => {
 		expect(await choice.mayBeUnexplained(text)).toBe(false);
 	});
 
+	test('does not ask English about text the checked language explains', async () => {
+		for (const text of [
+			'Dnes je veľmi pekne a slnečno.',
+			'Dnes je veľmi pekne, Branislav.\n\nIdem von.',
+			// Without diacritics, and unknown words spread over the text.
+			'Dnes je velmi pekne a slnecno.',
+			'Dnes je pekne, Branislav. Dnes idem von, Zuzana. Vonku je slnečno.',
+			'Dnes je veľmi pekne a slnečno, Zuzana Nováková.',
+		]) {
+			const { host: listening, asked } = listeningHost();
+			const choice = new LanguageChoice(binary, listening);
+			expect(await choice.mayBeUnexplained(text, 'sk')).toBe(false);
+			expect(asked).toEqual([]);
+		}
+	});
+
+	test('asks English only about the part the checked language does not explain', async () => {
+		const german = 'Heute ist das Wetter wirklich sehr schön.';
+		const { host: listening, asked } = listeningHost();
+		const choice = new LanguageChoice(binary, listening);
+		const text = `Dnes je veľmi pekne a slnečno.\n\n${german}\n\nIdem von.`;
+		expect(await choice.mayBeUnexplained(text, 'sk')).toBe(true);
+		expect(asked).toEqual([german]);
+	});
+
+	test('does not take the answer of an older plugin about a text for its parts', async () => {
+		// A Ukrainian one says nothing about Latin letters, unless the text has no others.
+		const older: LanguageHost = {
+			...host(),
+			installed: async () => ['uk'],
+			ownUnknownWords: async () => null,
+			unknownWords: async (_language, text) =>
+				/\p{Script=Cyrillic}/u.test(text) ? { words: 11, unknown: [] } : slovakUnknownWords(text),
+		};
+		const choice = new LanguageChoice(binary, older);
+		const text = 'Сьогодні дуже гарна погода.\n\nHeute ist das Wetter wirklich sehr schön.';
+		const runs = await choice.languagesOf(text, 'uk');
+		expect(runs.map((run) => run.unexplained)).toEqual([false, true]);
+		expect(await choice.mayBeUnexplained(text, 'uk')).toBe(true);
+	});
+
 	test('gives a text without words no language', async () => {
 		expect(await new LanguageChoice(binary, host()).languagesOf('--- 12', 'sk')).toEqual([]);
 	});
 
 	test('works the unknown words of an older plugin out from its lints', async () => {
 		const linter = new PluginLinter({ plugin: bytes });
+		expect(await linter.ownUnknownWords('Teh cat')).toBeNull();
 		const choice = new LanguageChoice(binary, host());
 		const answer = await linter.unknownWords('Teh cat', (...lints) =>
 			choice.unknownWordsFromLints(...lints),
