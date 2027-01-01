@@ -41,6 +41,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::parsers::{Parser, PlainEnglish};
 use crate::spell::Dictionary;
+use crate::{Document, Span, Token, TokenKind};
 
 /// The language Harper itself checks. It is always available and never a plugin.
 pub const ENGLISH: &str = "en";
@@ -470,6 +471,63 @@ pub fn runs(length: usize, sentences: &[Sentence], decisions: &[Decision]) -> Ve
         });
     }
     out
+}
+
+/// The words the linter of `language` need not read in a text with these [`runs`]: those of
+/// paragraphs without a word in `language`. A paragraph that has one stays whole, so that its
+/// sentences stay what they are.
+///
+/// A linter that reads a whole text spends most of its time on words it does not know, which is
+/// every word of the other languages, only for a host to drop what it says about them. Give it
+/// the text without them ([`without_words`], [`document_without_words`]) instead.
+pub fn words_of_others(tokens: &[Token], runs: &[Run], language: &str) -> Vec<Span<char>> {
+    let is_own = |word: &Token| {
+        let run = runs.partition_point(|run| run.end <= word.span.start);
+        runs.get(run)
+            .is_some_and(|run| run.language == language && !run.unexplained)
+    };
+    tokens
+        .split_inclusive(|token| token.kind.is_paragraph_break())
+        .map(|paragraph| paragraph.iter().filter(|token| token.kind.is_word()))
+        .filter(|words| !words.clone().any(is_own))
+        .flat_map(|words| words.map(|word| word.span))
+        .collect()
+}
+
+/// `source` with the letters of `words` replaced by a character that is no part of a word, so
+/// that markup and offsets stay what they are.
+pub fn without_words(source: &[char], words: &[Span<char>]) -> String {
+    let mut out = source.to_vec();
+    for word in words {
+        out[word.start..word.end].fill('·');
+    }
+    out.into_iter().collect()
+}
+
+/// `document` with `words` left out of linting, for the English linter.
+pub fn document_without_words(
+    document: &Document,
+    words: &[Span<char>],
+    dictionary: &impl Dictionary,
+) -> Document {
+    struct Parsed(Vec<Token>);
+    impl Parser for Parsed {
+        fn parse(&self, _source: &[char]) -> Vec<Token> {
+            self.0.clone()
+        }
+    }
+
+    let mut tokens = document.get_tokens().to_vec();
+    for token in &mut tokens {
+        if token.kind.is_word()
+            && words
+                .binary_search_by_key(&token.span.start, |w| w.start)
+                .is_ok()
+        {
+            token.kind = TokenKind::Unlintable;
+        }
+    }
+    Document::new_from_chars(document.get_source().into(), &Parsed(tokens), dictionary)
 }
 
 /// What a host does with text in another language than the one the user set.
@@ -1246,5 +1304,51 @@ mod tests {
                 .iter()
                 .all(|r| !r.unexplained)
         );
+    }
+
+    #[test]
+    fn a_linter_skips_the_words_of_paragraphs_in_other_languages() {
+        use crate::parsers::Markdown;
+        use crate::spell::FstDictionary;
+
+        let text = "# Kde je?\n\nIt is *here*, `code`.\n\nTu je. And here.\n\nRien du tout.";
+        let dictionary = FstDictionary::curated();
+        let document = Document::new(text, &Markdown::default(), &dictionary);
+        let at = |needle: &str| text[..text.find(needle).unwrap()].chars().count();
+        let run = |start, end, language: &str, unexplained| Run {
+            start,
+            end,
+            language: language.to_owned(),
+            unexplained,
+        };
+        let length = text.chars().count();
+        let runs = [
+            run(0, at("It is"), "sk", false),
+            run(at("It is"), at("Tu je"), "en", false),
+            run(at("Tu je"), at("And"), "sk", false),
+            run(at("And"), at("Rien"), "en", false),
+            run(at("Rien"), length, "en", true),
+        ];
+        let others = |language| words_of_others(document.get_tokens(), &runs, language);
+
+        // A paragraph in both languages stays whole for both, and markup stays for everyone.
+        assert_eq!(
+            without_words(document.get_source(), &others("sk")),
+            "# Kde je?\n\n·· ·· *····*, `code`.\n\nTu je. And here.\n\n···· ·· ····."
+        );
+        assert_eq!(
+            without_words(document.get_source(), &others("en")),
+            "# ··· ··?\n\nIt is *here*, `code`.\n\nTu je. And here.\n\n···· ·· ····."
+        );
+
+        let english = document_without_words(&document, &others("en"), &dictionary);
+        assert_eq!(english.get_source(), document.get_source());
+        let words: Vec<String> = english
+            .get_tokens()
+            .iter()
+            .filter(|token| token.kind.is_word())
+            .map(|token| english.get_span_content_str(&token.span))
+            .collect();
+        assert_eq!(words, ["It", "is", "here", "Tu", "je", "And", "here"]);
     }
 }

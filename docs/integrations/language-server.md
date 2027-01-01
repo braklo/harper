@@ -137,6 +137,25 @@ We _do_ take pull requests or issues for adding words to the static dictionary. 
 | `HarperAddToWSDict`    | Adds the selected word to the workspace dictionary         | `Add "containes" to the workspace dictionary.` |
 | `HarperAddToFileDict`  | Adds the selected word to a file-local dictionary          | `Add "containes" to the file dictionary.`      |
 
+## Document Languages
+
+An editor that wants to show which language a document is checked in can ask for it with the command `HarperDocumentLanguages`. Its only argument is the URI of an open document:
+
+```json
+{ "command": "HarperDocumentLanguages", "arguments": ["file:///home/me/note.md"] }
+```
+
+The answer lists the parts of the document in order. `range` is the same kind of range as in diagnostics, and `language` is `"en"` or the id of a [language plugin](./language-plugins.md). It is `null` for a part that is not checked, because it is in a language that is not installed:
+
+```json
+[
+	{ "language": "sk", "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 2, "character": 0 } } },
+	{ "language": "en", "range": { "start": { "line": 2, "character": 0 }, "end": { "line": 2, "character": 37 } } }
+]
+```
+
+The answer is `null` for a document that is not open or whose format Harper does not read. Ask once the diagnostics for a change have arrived: before that, the answer can still be about the text before the change.
+
 ## Ignore Comments
 
 `harper-ls` supports skipping comment blocks that contain any of following:
