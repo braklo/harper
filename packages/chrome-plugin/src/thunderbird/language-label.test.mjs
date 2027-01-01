@@ -38,3 +38,9 @@ test('takes a cursor between elements, and the end without a cursor', () => {
 	// The body is a block, so its text ends with a new line.
 	assert.equal(textWithCursor(body, null, 0).cursor, 4);
 });
+
+test('marks text no installed language covers with a question mark', () => {
+	assert.equal(context.harperLabelText('sk', true), 'SK \u{1F310}');
+	assert.equal(context.harperLabelText('en', false), 'EN');
+	assert.equal(context.harperLabelText(null, true), '? \u{1F310}');
+});

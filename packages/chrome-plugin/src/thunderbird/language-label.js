@@ -47,7 +47,14 @@
 		return { text, cursor: cursor ?? text.length };
 	}
 
+	/** What the label says; `shown` is null for text no installed language plugin covers. */
+	function labelText(shown, auto) {
+		const code = shown === null ? '?' : shown.toUpperCase();
+		return auto ? `${code} \u{1F310}` : code;
+	}
+
 	globalThis.harperTextWithCursor = textWithCursor;
+	globalThis.harperLabelText = labelText;
 	if (typeof document === 'undefined') return;
 
 	const sheet = new CSSStyleSheet();
@@ -103,7 +110,7 @@
 		if (request !== asked) return;
 		// With English only there is no choice to show, and a missing module has its own sign.
 		const none = showLanguageBadge === false || installed.length === 0 || missing != null;
-		code = none ? '' : auto ? `${shown.toUpperCase()} \u{1F310}` : shown.toUpperCase();
+		code = none ? '' : labelText(shown, auto);
 		detecting = auto;
 		render();
 	}

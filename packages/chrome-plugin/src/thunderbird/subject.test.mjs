@@ -85,4 +85,5 @@ test('says when the subject is not checked, and names its language', () => {
 	assert.equal(subjectLanguage({ auto: true, installed, missing: null }, 'sk'), 'SK \u{1F310}');
 	assert.equal(subjectLanguage({ auto: false, installed, missing: null }, 'en'), 'EN');
 	assert.equal(subjectLanguage({ auto: true, installed: [], missing: null }, 'en'), '');
+	assert.equal(subjectLanguage({ auto: true, installed, missing: null }, null), '? \u{1F310}');
 });
