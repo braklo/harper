@@ -1,8 +1,10 @@
 /**
- * Language plugins packed into this build of the extension, and the language it starts with.
+ * Language plugins packed into this package of the extension, and the language it starts with.
  *
- * Both are set when the extension is built (`HARPER_BUNDLED_PLUGINS`, `HARPER_DEFAULT_LANGUAGE`,
- * see `vite.config.ts`). The official build sets neither: no plugins and English.
+ * Both are read from `plugins/index.json` in the package, so a plugin can be added to a built
+ * package by copying the `.wasm` file in and rewriting that file. The build writes it from
+ * `HARPER_BUNDLED_PLUGINS` and `HARPER_DEFAULT_LANGUAGE` (see `vite.config.ts`); the official
+ * build sets neither: no plugins and English.
  */
 
 export type BundledPlugin = {
@@ -15,15 +17,33 @@ export type BundledPlugin = {
 	file: string;
 };
 
-// Replaced by `vite.config.ts` (`define`).
-declare const __HARPER_BUNDLED_PLUGINS__: BundledPlugin[];
-declare const __HARPER_DEFAULT_LANGUAGE__: string;
+export type BundleIndex = {
+	/** The language checked until the user picks one. */
+	defaultLanguage: string;
+	plugins: BundledPlugin[];
+};
 
-export const bundledPlugins: readonly BundledPlugin[] = __HARPER_BUNDLED_PLUGINS__;
+export const BUNDLE_INDEX_FILE = 'plugins/index.json';
 
-/** The language checked until the user picks one. */
-export const defaultLanguage: string = __HARPER_DEFAULT_LANGUAGE__;
+let index: Promise<BundleIndex> | undefined;
 
-export function findBundledPlugin(id: string): BundledPlugin | undefined {
-	return bundledPlugins.find((p) => p.id === id);
+/** The package's index, read once. A package without a readable one has no plugins. */
+export function readBundleIndex(): Promise<BundleIndex> {
+	index ??= fetch(chrome.runtime.getURL(BUNDLE_INDEX_FILE))
+		.then((response) => response.json())
+		.then((data: BundleIndex) => {
+			if (typeof data.defaultLanguage !== 'string' || !Array.isArray(data.plugins)) {
+				throw new Error('unexpected content');
+			}
+			return data;
+		})
+		.catch((err) => {
+			console.warn(`Harper: cannot read ${BUNDLE_INDEX_FILE}:`, err);
+			return { defaultLanguage: 'en', plugins: [] };
+		});
+	return index;
+}
+
+export async function findBundledPlugin(id: string): Promise<BundledPlugin | undefined> {
+	return (await readBundleIndex()).plugins.find((p) => p.id === id);
 }

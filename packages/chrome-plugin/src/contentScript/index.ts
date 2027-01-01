@@ -14,6 +14,7 @@ import ProtocolClient from '../ProtocolClient';
 import transmitsNoData from '../transmitsNoData';
 import { createGoogleDocsBridgeSync, isGoogleDocsPage } from './googleDocs';
 import { startLanguageBadge } from './languageBadge';
+import { textAtCursor } from './textAtCursor';
 
 if (isWordPress() || isSubstack()) {
 	ProtocolClient.setDomainEnabled(window.location.hostname, true, false);
@@ -51,8 +52,8 @@ const fw = new LintFramework(
 						analytics.includeContext ? lintContext(lint) : undefined,
 					)
 			: undefined,
-		setRuleEnabled: async (ruleId, enabled) => {
-			await ProtocolClient.setRuleEnabled(ruleId, enabled);
+		setRuleEnabled: async (ruleId, enabled, contextHash) => {
+			await ProtocolClient.setRuleEnabled(ruleId, enabled, contextHash);
 			fw.update();
 		},
 	},
@@ -70,8 +71,10 @@ const LINT_SETTING_KEYS = [
 	'dialect',
 	'ignoredLints',
 	'isolateEnglish',
+	'autoLanguage',
 	'language',
 	'lintConfig',
+	'otherLanguageText',
 	'userDictionary',
 	'weirpacks',
 ];
@@ -92,16 +95,26 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
 
 if (!isGoogleDocsPage()) {
 	startLanguageBadge(
-		async () => {
-			const { language, installed } = await ProtocolClient.getLanguage();
+		async (field) => {
+			const { language, auto, installed } = await ProtocolClient.getLanguage();
 			// With English only there is no choice to show.
 			if (installed.length === 0) {
-				return { code: '', label: '' };
+				return { code: '', label: '', auto: false };
 			}
-			const plugin = installed.find((p) => p.id === language);
+			let shown = language;
+			if (auto && field != null) {
+				const { text, cursor } = textAtCursor(field);
+				if (text.trim() !== '') {
+					shown = await ProtocolClient.detectLanguage(text, cursor);
+				}
+			}
+			const name =
+				shown === 'en' ? 'English' : (installed.find((p) => p.id === shown)?.name ?? shown);
 			return {
-				code: language.toUpperCase(),
-				label: language === 'en' ? 'English' : (plugin?.name ?? language),
+				// The mark tells a detected language from a set one.
+				code: auto ? `${shown.toUpperCase()}·A` : shown.toUpperCase(),
+				label: auto ? `${name} (automatic)` : name,
+				auto,
 			};
 		},
 		// Not ProtocolClient.getDomainEnabled(): that also clears the lint cache, on every focus.

@@ -8,7 +8,7 @@ import copy from 'rollup-plugin-copy';
 import sveltePreprocess from 'svelte-preprocess';
 import { type ConfigEnv, loadEnv, type Plugin, type PluginOption, type UserConfig } from 'vite';
 import analytics from './analytics.json' with { type: 'json' };
-import type { BundledPlugin } from './src/bundledPlugins';
+import type { BundledPlugin, BundleIndex } from './src/bundledPlugins';
 import manifest from './src/manifest';
 
 type PluginFile = { plugin: BundledPlugin; bytes: Buffer };
@@ -46,8 +46,8 @@ async function readBundledPlugins(list: string | undefined): Promise<PluginFile[
 	return plugins;
 }
 
-/** Writes the bundled plugins into the package. */
-function bundlePlugins(plugins: PluginFile[]): Plugin {
+/** Writes the bundled plugins and `plugins/index.json`, which lists them, into the package. */
+function bundlePlugins(plugins: PluginFile[], defaultLanguage: string): Plugin {
 	return {
 		name: 'harper-bundle-plugins',
 		apply: 'build',
@@ -55,6 +55,12 @@ function bundlePlugins(plugins: PluginFile[]): Plugin {
 			for (const { plugin, bytes } of plugins) {
 				this.emitFile({ type: 'asset', fileName: plugin.file, source: bytes });
 			}
+			const index: BundleIndex = { defaultLanguage, plugins: plugins.map((p) => p.plugin) };
+			this.emitFile({
+				type: 'asset',
+				fileName: 'plugins/index.json',
+				source: `${JSON.stringify(index, null, '\t')}\n`,
+			});
 		},
 	};
 }
@@ -135,8 +141,6 @@ export default async function config(
 
 	return {
 		define: {
-			__HARPER_BUNDLED_PLUGINS__: JSON.stringify(bundled.map(({ plugin }) => plugin)),
-			__HARPER_DEFAULT_LANGUAGE__: JSON.stringify(defaultLanguage),
 			__SUGGESTION_FEEDBACK__: JSON.stringify(
 				settings.starRatingOdds > 0 || settings.suggestionActionsEnabled
 					? { ...settings, commit: readBuildCommit() }
@@ -163,7 +167,7 @@ export default async function config(
 						},
 					],
 				}) as unknown as PluginOption),
-			bundlePlugins(bundled),
+			bundlePlugins(bundled, defaultLanguage),
 			tailwindcss(),
 			crx({ manifest, browser }) as unknown as PluginOption,
 			svelte({

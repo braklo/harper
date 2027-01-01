@@ -35,7 +35,12 @@ type FrameworkActions = {
 	) => Promise<void>;
 	addToUserDictionary?: (words: string[]) => Promise<void>;
 	reportError?: (lint: UnpackedLint, ruleId: string) => Promise<void>;
-	setRuleEnabled?: (ruleId: string, enabled: boolean) => Promise<void> | void;
+	setRuleEnabled?: (
+		ruleId: string,
+		enabled: boolean,
+		/** The finding it is disabled from, which tells whose rule it is. */
+		contextHash?: string,
+	) => Promise<void> | void;
 };
 
 /** Events on an input (any kind) that can trigger a re-render. */

@@ -42,3 +42,18 @@ pub fn plugin_to_lint(lint: &PluginLint) -> Lint {
         priority: lint.priority,
     }
 }
+
+impl From<&crate::UnknownWords> for harper_core::language_choice::Evidence {
+    fn from(answer: &crate::UnknownWords) -> Self {
+        Self {
+            words: answer.words,
+            unknown: answer.unknown.len(),
+            only_diacritics_missing: answer.only_diacritics_missing(),
+            diacritics_missing: answer
+                .unknown
+                .iter()
+                .filter(|word| word.only_diacritics_missing)
+                .count(),
+        }
+    }
+}
