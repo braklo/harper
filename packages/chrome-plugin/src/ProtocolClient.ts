@@ -133,8 +133,11 @@ export default class ProtocolClient {
 		};
 	}
 
-	/** The language of the sentence at `cursor` of `text`, the set one unless `auto` is on. */
-	public static async detectLanguage(text: string, cursor: number): Promise<string> {
+	/**
+	 * The language of the sentence at `cursor` of `text`, the set one unless `auto` is on, or null
+	 * when it is not installed.
+	 */
+	public static async detectLanguage(text: string, cursor: number): Promise<string | null> {
 		return (await chrome.runtime.sendMessage({ kind: 'detectLanguage', text, cursor })).language;
 	}
 

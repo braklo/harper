@@ -145,8 +145,11 @@ export type DetectLanguageRequest = {
 
 export type DetectLanguageResponse = {
 	kind: 'detectLanguage';
-	/** `en` or a plugin id; the set language when `auto` is off. */
-	language: string;
+	/**
+	 * `en` or a plugin id; the set language when `auto` is off. Null when the sentence is in a
+	 * language that is not installed.
+	 */
+	language: string | null;
 };
 
 export type GetLanguageResponse = {

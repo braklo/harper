@@ -99,21 +99,30 @@ function toCharacters(text: string, position: number): number {
 	return [...text.slice(0, position)].length;
 }
 
-function languageAt(runs: LanguageRun[], position: number): string | null {
-	return runs.find((run) => position >= run.start && position < run.end)?.language ?? null;
+function runAt(runs: LanguageRun[], position: number): LanguageRun | undefined {
+	return runs.find((run) => position >= run.start && position < run.end);
 }
 
-/** The language of the sentence at `cursor` (UTF-16 units), with `fallback` for short text. */
+function languageAt(runs: LanguageRun[], position: number): string | null {
+	return runAt(runs, position)?.language ?? null;
+}
+
+/**
+ * The language of the sentence at `cursor` (UTF-16 units), with `fallback` for short text, or
+ * null when the sentence is in a language that is not installed.
+ */
 export async function languageAtCursor(
 	source: LinterSource,
 	text: string,
 	cursor: number,
 	fallback: string,
-): Promise<string> {
+): Promise<string | null> {
 	const runs = await choiceFor(source).languagesOf(text, fallback);
 	const position = toCharacters(text, cursor);
 	// A cursor at the very end of the text belongs to the last sentence.
-	return languageAt(runs, position) ?? runs.at(-1)?.language ?? fallback;
+	const run = runAt(runs, position) ?? runs.at(-1);
+	if (run == null) return fallback;
+	return run.unexplained ? null : run.language;
 }
 
 /** Keep the lints `keep` accepts, and drop the groups it empties. */

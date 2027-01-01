@@ -94,18 +94,23 @@ if (!isGoogleDocsPage()) {
 			if (installed.length === 0) {
 				return { code: '', label: '', auto: false };
 			}
-			let shown = language;
+			let shown: string | null = language;
 			if (auto && field != null) {
 				const { text, cursor } = textAtCursor(field);
 				if (text.trim() !== '') {
 					shown = await ProtocolClient.detectLanguage(text, cursor);
 				}
 			}
+			const code = shown?.toUpperCase() ?? '?';
 			const name =
-				shown === 'en' ? 'English' : (installed.find((p) => p.id === shown)?.name ?? shown);
+				shown == null
+					? 'Language not installed'
+					: shown === 'en'
+						? 'English'
+						: (installed.find((p) => p.id === shown)?.name ?? shown);
 			return {
 				// The globe tells a detected language from a set one.
-				code: auto ? `${shown.toUpperCase()} \u{1F310}` : shown.toUpperCase(),
+				code: auto ? `${code} \u{1F310}` : code,
 				label: auto ? `${name} (automatic)` : name,
 				auto,
 			};

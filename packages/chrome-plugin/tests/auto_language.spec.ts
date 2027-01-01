@@ -48,4 +48,34 @@ test.describe('automatic language', () => {
 		expect(slovak.AnA).toBeUndefined();
 		await expect(page.locator('#harper-highlight[data-problem-text="an"]')).toHaveCount(0);
 	});
+
+	test('the label tells when the language of the text is not installed', async ({
+		context,
+		page,
+	}) => {
+		await page.goto(`chrome-extension://${await getExtensionId(context)}/options.html`);
+		await page.setInputFiles('#language-plugin-file', PLUGIN);
+		await expect.poll(() => stored(context, 'language'), { timeout: 120_000 }).toBe('sk');
+		await page.evaluate(() => chrome.storage.local.set({ autoLanguage: true }));
+
+		const slovak = 'Včera sme boli s priateľmi na dlhej prechádzke v zasneženom lese za mestom.';
+		const german =
+			'Gestern haben wir mit unseren Freunden einen langen Spaziergang durch den Wald gemacht.';
+		await page.goto(TEST_PAGE_URL);
+		const editor = getTextarea(page);
+		const badge = page.locator('harper-language-badge');
+		await editor.click();
+		const shows = (code: string) =>
+			expect(badge).toHaveAttribute('data-language', `${code} \u{1F310}`, { timeout: 15000 });
+
+		await editor.fill(german);
+		await shows('?');
+		await editor.fill(slovak);
+		await shows('SK');
+		// The cursor is at the end, in the German paragraph.
+		await editor.fill(`${slovak}\n\n${german}`);
+		await shows('?');
+		await editor.press('ControlOrMeta+Home');
+		await shows('SK');
+	});
 });
