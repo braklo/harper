@@ -15,6 +15,8 @@ import { findBundledPlugin, readBundleIndex } from './bundledPlugins';
 
 const DB_NAME = 'harper-language-plugins';
 const STORE = 'plugins';
+/** Changes whenever a plugin is added or removed, so that a kept list is read again. */
+const STAMP_KEY = 'languagePluginsStamp';
 
 export type InstalledPlugin = {
 	/** The language id, as the plugin reports it: `de`. */
@@ -56,6 +58,31 @@ async function run<T>(mode: IDBTransactionMode, work: (store: IDBObjectStore) =>
 	}
 }
 
+async function markChanged(): Promise<void> {
+	await chrome.storage.local.set({ [STAMP_KEY]: crypto.randomUUID() });
+}
+
+let kept: { stamp: unknown; added: Promise<InstalledPlugin[]> } | undefined;
+
+/**
+ * The plugins the user added, without their bytes. Reading a record copies the whole `.wasm` file,
+ * tens of megabytes, and the list is asked for on every check, so it is read once and kept until
+ * the stamp changes.
+ */
+async function listAdded(): Promise<InstalledPlugin[]> {
+	const stamp = (await chrome.storage.local.get(STAMP_KEY))[STAMP_KEY];
+	if (kept != null && kept.stamp === stamp) return kept.added;
+	const added = run('readonly', (store) => store.getAll() as IDBRequest<StoredPlugin[]>).then(
+		(records) => records.map(({ bytes: _bytes, ...info }): InstalledPlugin => info),
+	);
+	kept = { stamp, added };
+	// Try again next time.
+	added.catch(() => {
+		if (kept?.added === added) kept = undefined;
+	});
+	return added;
+}
+
 /** Keep a plugin, replacing an older one for the same language. */
 export async function savePlugin(
 	info: Omit<InstalledPlugin, 'size' | 'installedAt'>,
@@ -68,16 +95,17 @@ export async function savePlugin(
 		bytes,
 	};
 	await run('readwrite', (store) => store.put(record));
+	await markChanged();
 }
 
 export async function removePlugin(id: string): Promise<void> {
 	await run('readwrite', (store) => store.delete(id));
+	await markChanged();
 }
 
 /** The installed plugins, without their bytes: the ones the user added, then the bundled ones. */
 export async function listPlugins(): Promise<InstalledPlugin[]> {
-	const records = await run('readonly', (store) => store.getAll() as IDBRequest<StoredPlugin[]>);
-	const added: InstalledPlugin[] = records.map(({ bytes: _bytes, ...info }) => info);
+	const added = await listAdded();
 	const bundled: InstalledPlugin[] = (await readBundleIndex()).plugins
 		.filter((b) => !added.some((p) => p.id === b.id))
 		.map(({ id, name, version, size }) => ({ id, name, version, size, bundled: true }));
