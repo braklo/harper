@@ -24,13 +24,12 @@ let clearingIgnoredSuggestions = $state(false);
 let ignoredSuggestionsStatus = $state('');
 
 /**
- * Confirm a reset across all websites, for the current language or for every language, and report
- * completion or failure without changing other settings.
+ * Confirm a reset across all websites, for one language or, when not given, for every language, and
+ * report completion or failure without changing other settings.
  */
-async function clearIgnoredSuggestions(allLanguages = false): Promise<void> {
-	const scope =
-		allLanguages || installedLanguages.length === 0 ? '' : ` in ${currentLanguageName()}`;
-	const which = allLanguages ? ' in all languages' : scope;
+async function clearIgnoredSuggestions(lang?: string): Promise<void> {
+	const scope = lang == null ? 'all languages' : nameOfLanguage(lang);
+	const which = installedLanguages.length === 0 ? '' : ` in ${scope}`;
 	if (
 		!window.confirm(
 			`Clear ignored suggestions${which} across all websites? Custom dictionary words and disabled rules will not change.`,
@@ -41,7 +40,7 @@ async function clearIgnoredSuggestions(allLanguages = false): Promise<void> {
 	clearingIgnoredSuggestions = true;
 	ignoredSuggestionsStatus = '';
 	try {
-		await ProtocolClient.clearIgnoredLints(allLanguages);
+		await ProtocolClient.clearIgnoredLints(lang);
 		ignoredSuggestionsStatus =
 			'Ignored suggestions cleared. Reload open pages to show suggestions again.';
 	} catch {
@@ -51,9 +50,27 @@ async function clearIgnoredSuggestions(allLanguages = false): Promise<void> {
 	}
 }
 
-let lintConfig: LintConfig = $state({});
-let structuredLintConfig: StructuredLintConfig = $state({ settings: [] });
-let lintDescriptions: Record<string, string> = $state({});
+/** The rules on the page, together with the language that a change of them is saved for. */
+type Rules = {
+	language: string;
+	config: LintConfig;
+	structuredConfig: StructuredLintConfig;
+	descriptions: Record<string, string>;
+	/** The dialects of a language plugin; the English ones are `dialect`. */
+	dialects: PluginDialectInfo[];
+	dialect: string | null;
+};
+
+let rules: Rules = $state.raw({
+	language: 'en',
+	config: {},
+	structuredConfig: { settings: [] },
+	descriptions: {},
+	dialects: [],
+	dialect: null,
+});
+let rulesError = $state('');
+let lintConfig = $derived(rules.config);
 let searchQuery = $state('');
 let searchQueryLower = $derived(searchQuery.toLowerCase());
 let expandedGroups: Record<string, boolean> = $state({});
@@ -84,10 +101,10 @@ let activationKey: ActivationKey = $state(ActivationKey.Off);
 let userDict = $state('');
 let hotkey: Hotkey = $state({ modifiers: ['Ctrl'], key: 'E' });
 let buttonText = $state('');
-let anyRulesEnabled = $derived(Object.values(lintConfig ?? {}).some((value) => value !== false));
-let totalRules = $derived(Object.keys(lintConfig ?? {}).length);
+let anyRulesEnabled = $derived(Object.values(lintConfig).some((value) => value !== false));
+let totalRules = $derived(Object.keys(lintConfig).length);
 let customizedRules = $derived(
-	Object.values(lintConfig ?? {}).filter((value) => value !== null && value !== undefined).length,
+	Object.values(lintConfig).filter((value) => value !== null && value !== undefined).length,
 );
 let weirpacks: WeirpackMeta[] = $state([]);
 let weirpackBusy = $state(false);
@@ -102,30 +119,41 @@ let bundledIds: string[] = $state([]);
 readBundleIndex().then(({ plugins }) => {
 	bundledIds = plugins.map((plugin) => plugin.id);
 });
-/** The dialects of the language plugin being checked; English dialects are `dialect`. */
-let pluginDialects: PluginDialectInfo[] = $state([]);
-let pluginDialect: string | null = $state(null);
-let languageName = $derived(
-	language === 'en'
-		? 'English'
-		: (installedLanguages.find((plugin) => plugin.id === language)?.name ?? language),
-);
+let languages = $derived([{ id: 'en', name: 'English' }, ...installedLanguages]);
+
+let autoLanguage = $state(false);
+/** With more than one language checked at once, each has its own rules, on a tab of its own. */
+let showTabs = $derived(autoLanguage && installedLanguages.length > 0);
+/** The first tab: the language set when the page opened, so that the order then stays. */
+let firstTab = $state('en');
+let tabs = $derived([
+	...languages.filter(({ id }) => id === firstTab),
+	...languages.filter(({ id }) => id !== firstTab),
+]);
+let selectedTab = $state('en');
+/** The language whose rules to show. Choosing a tab does not change the language to check. */
+let rulesLanguage = $derived(showTabs ? selectedTab : language);
+let rulesReady = $derived(rules.language === rulesLanguage);
+
+function nameOfLanguage(lang: string): string {
+	return languages.find(({ id }) => id === lang)?.name ?? lang;
+}
 
 function applyLanguageState(state: Awaited<ReturnType<typeof ProtocolClient.getLanguage>>) {
 	language = state.language;
 	installedLanguages = state.installed;
 	missingLanguage = state.missing;
-	pluginDialects = state.dialects;
-	pluginDialect = state.dialect;
 }
 
 async function changePluginDialect(next: string) {
+	const lang = rules.language;
 	try {
-		await ProtocolClient.setPluginDialect(next);
+		await ProtocolClient.setPluginDialect(next, lang);
 	} catch (e) {
 		console.error('Failed to set the dialect:', e);
 	}
-	applyLanguageState(await ProtocolClient.getLanguage());
+	const { dialects, dialect } = await ProtocolClient.getLanguage(lang);
+	if (rules.language === lang) rules = { ...rules, dialects, dialect };
 }
 let languageBusy = $state(false);
 let showLanguageBadge = $state(true);
@@ -134,7 +162,6 @@ chrome.storage.local.get({ [SHOW_LANGUAGE_BADGE_KEY]: true }).then((items) => {
 	showLanguageBadge = items[SHOW_LANGUAGE_BADGE_KEY] !== false;
 });
 let languageError = $state('');
-let autoLanguage = $state(false);
 let otherLanguageText = $state('check');
 
 chrome.storage.local.get({ autoLanguage: false, otherLanguageText: 'check' }).then((items) => {
@@ -142,24 +169,83 @@ chrome.storage.local.get({ autoLanguage: false, otherLanguageText: 'check' }).th
 	otherLanguageText = String(items.otherLanguageText);
 });
 
-function currentLanguageName(): string {
-	return installedLanguages.find((plugin) => plugin.id === language)?.name ?? 'English';
+let rulesRequest = 0;
+/** The language whose rules were asked for last. */
+let requestedLanguage: string | undefined;
+
+async function loadRules(lang: string): Promise<void> {
+	requestedLanguage = lang;
+	// Requests can overlap; only the rules asked for last are shown.
+	const request = ++rulesRequest;
+	rulesError = '';
+	try {
+		const [config, structuredConfig, descriptions, { dialects, dialect }] = await Promise.all([
+			ProtocolClient.getLintConfig(lang),
+			ProtocolClient.getStructuredLintConfig(lang),
+			ProtocolClient.getLintDescriptions(lang),
+			ProtocolClient.getLanguage(lang),
+		]);
+		if (request !== rulesRequest) return;
+		rules = { language: lang, config, structuredConfig, descriptions, dialects, dialect };
+	} catch (e) {
+		if (request !== rulesRequest) return;
+		rulesError = e instanceof Error ? e.message : String(e);
+	}
 }
 
-let rulesRequest = 0;
+$effect(() => {
+	if (loaded && rulesLanguage !== requestedLanguage) loadRules(rulesLanguage);
+});
 
-async function reloadRules() {
-	// Language switches can overlap; only the rules asked for last are shown.
-	const request = ++rulesRequest;
-	const [nextLintConfig, nextStructuredConfig, nextLintDescriptions] = await Promise.all([
-		ProtocolClient.getLintConfig(),
-		ProtocolClient.getStructuredLintConfig(),
-		ProtocolClient.getLintDescriptions(),
-	]);
-	if (request !== rulesRequest) return;
-	lintConfig = nextLintConfig;
-	structuredLintConfig = nextStructuredConfig;
-	lintDescriptions = nextLintDescriptions;
+function selectTab(lang: string): void {
+	selectedTab = lang;
+	// A tab that failed to load can be tried again.
+	if (rulesError !== '') loadRules(lang);
+}
+
+async function handleTabKeydown(event: KeyboardEvent): Promise<void> {
+	const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+	if (step == null) return;
+
+	event.preventDefault();
+	// Enter or Space then shows the rules: a language may have to be loaded first.
+	const buttons = [
+		...(event.currentTarget as HTMLElement).querySelectorAll<HTMLElement>('[role="tab"]'),
+	];
+	const at = buttons.indexOf(document.activeElement as HTMLElement);
+	buttons[(at + step + buttons.length) % buttons.length]?.focus();
+}
+
+let pendingRuleChanges = 0;
+
+/** Show the stored state of the rules, which can also change next to a text. */
+async function refreshLintConfig(): Promise<void> {
+	const { language: lang } = rules;
+	const config = await ProtocolClient.getLintConfig(lang);
+	// While a change is on its way, the stored state is older than the page.
+	if (pendingRuleChanges === 0 && rules.language === lang) rules = { ...rules, config };
+}
+
+/** Save only what changed, for the language of the rules shown. */
+async function updateLintConfig(nextConfig: LintConfig): Promise<void> {
+	const { language: lang, config } = rules;
+	const changes: LintConfig = Object.fromEntries(
+		Object.entries(nextConfig).filter(
+			([rule, value]) => (value ?? null) !== (config[rule] ?? null),
+		),
+	);
+	if (Object.keys(changes).length === 0) return;
+
+	rules = { ...rules, config: nextConfig };
+	pendingRuleChanges++;
+	try {
+		await ProtocolClient.setLintConfig(changes, lang);
+	} catch (e) {
+		console.error('Failed to save the rules:', e);
+	} finally {
+		pendingRuleChanges--;
+	}
+	await refreshLintConfig();
 }
 
 async function changeLanguage(next: string) {
@@ -168,7 +254,6 @@ async function changeLanguage(next: string) {
 	try {
 		await ProtocolClient.setLanguage(next);
 		applyLanguageState(await ProtocolClient.getLanguage());
-		await reloadRules();
 	} catch (e) {
 		languageError = e instanceof Error ? e.message : String(e);
 	} finally {
@@ -179,12 +264,17 @@ async function changeLanguage(next: string) {
 // The language can also change elsewhere: the keyboard shortcut, or another options page.
 chrome.storage.onChanged.addListener((changes, areaName) => {
 	if (areaName !== 'local') return;
-	if (changes.autoLanguage != null) autoLanguage = changes.autoLanguage.newValue === true;
+	if (changes.autoLanguage != null) {
+		autoLanguage = changes.autoLanguage.newValue === true;
+		if (autoLanguage) selectedTab = language;
+	}
+	if (Object.keys(changes).some((key) => key.split(':')[0] === 'lintConfig')) {
+		refreshLintConfig().catch((e) => console.error('Failed to reload the rules:', e));
+	}
 	if (changes.language == null) return;
 	const next = changes.language.newValue;
 	if (typeof next !== 'string' || next === language) return;
 	language = next;
-	reloadRules().catch((e) => console.error('Failed to reload rules:', e));
 	ProtocolClient.getLanguage()
 		.then(applyLanguageState)
 		.catch((e) => console.error('Failed to reload the language:', e));
@@ -203,9 +293,12 @@ async function addLanguage(e: Event) {
 		const probe = new PluginLinter({ plugin: bytes });
 		const info = await probe.info();
 		await savePlugin({ id: info.id, name: info.name, version: info.plugin_version }, bytes);
-		installedLanguages = (await ProtocolClient.getLanguage()).installed;
 		input.value = '';
-		await changeLanguage(info.id);
+		// Setting a language, even the same one, makes the background load the plugins anew. When each
+		// sentence is checked in its own language, the one for short text stays and a tab is added.
+		await changeLanguage(autoLanguage && info.id !== missingLanguage ? language : info.id);
+		selectedTab = info.id;
+		await loadRules(rulesLanguage);
 	} catch (err) {
 		languageError = `That is not a usable language plugin: ${err instanceof Error ? err.message : String(err)}`;
 	} finally {
@@ -217,21 +310,20 @@ async function deleteLanguage(id: string) {
 	languageBusy = true;
 	try {
 		await removePlugin(id);
-		if (language === id) {
-			// A bundled plugin for the language takes the removed one's place.
-			await ProtocolClient.setLanguage((await findBundledPlugin(id)) == null ? 'en' : id);
-			await reloadRules();
+		// A bundled plugin for the language takes the removed one's place.
+		const gone = (await findBundledPlugin(id)) == null;
+		// The background may have the removed plugin loaded. A stored language without its plugin
+		// stays stored: then English is checked, and the page says so.
+		if (missingLanguage == null) {
+			await ProtocolClient.setLanguage(gone && language === id ? 'en' : language);
 		}
 		applyLanguageState(await ProtocolClient.getLanguage());
+		if (gone && selectedTab === id) selectedTab = language;
+		await loadRules(rulesLanguage);
 	} finally {
 		languageBusy = false;
 	}
 }
-
-$effect(() => {
-	if (!loaded) return;
-	ProtocolClient.setLintConfig($state.snapshot(lintConfig));
-});
 
 $effect(() => {
 	if (!loaded) return;
@@ -265,9 +357,6 @@ $effect(() => {
 
 // Load all initial state before displaying settings to prevent flash of defaults
 Promise.all([
-	ProtocolClient.getLintConfig(),
-	ProtocolClient.getStructuredLintConfig(),
-	ProtocolClient.getLintDescriptions(),
 	ProtocolClient.getDialect(),
 	ProtocolClient.getIsolateEnglish(),
 	ProtocolClient.getDelay(),
@@ -277,12 +366,14 @@ Promise.all([
 	ProtocolClient.getHotkey(),
 	ProtocolClient.getUserDictionary(),
 	ProtocolClient.getWeirpacks(),
-	ProtocolClient.getLanguage(),
+	ProtocolClient.getLanguage().then(async (state) => {
+		applyLanguageState(state);
+		firstTab = language;
+		selectedTab = language;
+		await loadRules(language);
+	}),
 ]).then(
 	([
-		nextLintConfig,
-		nextStructuredConfig,
-		nextLintDescriptions,
 		nextDialect,
 		nextIsolateEnglish,
 		nextDelay,
@@ -292,11 +383,7 @@ Promise.all([
 		nextHotkey,
 		nextUserDict,
 		nextWeirpacks,
-		nextLanguage,
 	]) => {
-		lintConfig = nextLintConfig;
-		structuredLintConfig = nextStructuredConfig;
-		lintDescriptions = nextLintDescriptions;
 		dialect = nextDialect;
 		isolateEnglish = nextIsolateEnglish;
 		delay = nextDelay;
@@ -311,7 +398,6 @@ Promise.all([
 		buttonText = `${nextHotkey.modifiers.join('+')} + ${nextHotkey.key.toUpperCase()}`;
 		userDict = dictToString(nextUserDict.toSorted());
 		weirpacks = nextWeirpacks.toSorted((a, b) => b.installedAt.localeCompare(a.installedAt));
-		applyLanguageState(nextLanguage);
 
 		loaded = true;
 	},
@@ -337,27 +423,11 @@ export function dictToString(values: string[]): string {
 }
 
 function resetRulesToDefaults(): void {
-	const keys = Object.keys(lintConfig ?? {});
-	if (keys.length === 0) return;
-
-	const nextConfig: LintConfig = { ...lintConfig };
-	for (const key of keys) {
-		nextConfig[key] = null;
-	}
-	lintConfig = nextConfig;
+	updateLintConfig(Object.fromEntries(Object.keys(lintConfig).map((key) => [key, null])));
 }
 
 function updateAllRules(enabled: boolean): void {
-	const keys = Object.keys(lintConfig ?? {});
-	if (keys.length === 0) {
-		return;
-	}
-
-	const nextConfig: LintConfig = { ...lintConfig };
-	for (const key of keys) {
-		nextConfig[key] = enabled;
-	}
-	lintConfig = nextConfig;
+	updateLintConfig(Object.fromEntries(Object.keys(lintConfig).map((key) => [key, enabled])));
 }
 
 function toggleAllRules(): void {
@@ -422,15 +492,7 @@ function buildDisplaySettings(
 	return settings;
 }
 
-let displayStructuredSettings: StructuredLintSetting[] = $state([]);
-
-$effect(() => {
-	displayStructuredSettings = buildDisplaySettings(structuredLintConfig, lintConfig);
-});
-
-function updateLintConfig(nextConfig: LintConfig) {
-	lintConfig = nextConfig;
-}
+let displayStructuredSettings = $derived(buildDisplaySettings(rules.structuredConfig, lintConfig));
 
 function setShowLanguageBadge(value: boolean): void {
 	if (showLanguageBadge === value) return;
@@ -664,6 +726,35 @@ async function removeWeirpack(id: string) {
 }
 </script>
 
+{#snippet dialectSelect(labels: Record<string, string>)}
+  {#if rules.language === 'en'}
+    <Select
+      size="sm"
+      class="h-9 w-48 shrink-0 outline-none! focus:border-primary! focus:ring-0! focus-visible:ring-2! focus-visible:ring-primary!"
+      bind:value={dialect}
+      {...labels}
+    >
+      <option value={Dialect.American}>American English</option>
+      <option value={Dialect.British}>British English</option>
+      <option value={Dialect.Australian}>Australian English</option>
+      <option value={Dialect.Canadian}>Canadian English</option>
+      <option value={Dialect.Indian}>Indian English</option>
+    </Select>
+  {:else}
+    <Select
+      size="sm"
+      class="h-9 w-48 shrink-0 outline-none! focus:border-primary! focus:ring-0! focus-visible:ring-2! focus-visible:ring-primary!"
+      value={rules.dialect}
+      on:change={(e) => changePluginDialect((e.detail.target as HTMLSelectElement).value)}
+      {...labels}
+    >
+      {#each rules.dialects as d (d.id)}
+        <option value={d.id}>{d.name}</option>
+      {/each}
+    </Select>
+  {/if}
+{/snippet}
+
 <main class="flex min-h-screen flex-col px-4 py-6 font-sans lg:h-screen lg:overflow-hidden lg:px-8">
   <!-- Skip links: visible only while focused -->
   <a href="#rules-list" class="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-md focus:bg-primary focus:px-3 focus:py-2 focus:text-sm focus:font-semibold focus:text-black">Skip to rules</a>
@@ -691,9 +782,44 @@ async function removeWeirpack(id: string) {
           <div class="flex shrink-0 items-baseline justify-between gap-3">
             <h2 class="text-xs font-bold uppercase tracking-wider text-gray-500 dark:text-[#d1d5db]!">Rules</h2>
             <p class="font-mono text-xs text-gray-600 dark:text-[#e5e7eb]!">
-              {totalRules} total · {customizedRules} customized
+              {#if rulesReady}{totalRules} total · {customizedRules} customized{/if}
             </p>
           </div>
+
+          {#if showTabs}
+            <div
+              role="tablist"
+              tabindex="-1"
+              aria-label="Language of the rules"
+              class="flex shrink-0 flex-wrap border-b border-gray-200 dark:border-slate-700"
+              onkeydown={handleTabKeydown}
+            >
+              {#each tabs as tab (tab.id)}
+                <button
+                  type="button"
+                  role="tab"
+                  id={`rules-tab-${tab.id}`}
+                  aria-selected={tab.id === rulesLanguage}
+                  aria-controls="rules-list"
+                  tabindex={tab.id === rulesLanguage ? 0 : -1}
+                  class="-mb-px cursor-pointer rounded-t-md border-b-2 px-4 py-2 text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-primary {tab.id === rulesLanguage ? 'border-primary' : 'border-transparent text-gray-500 hover:text-gray-900 dark:text-[#d1d5db]! dark:hover:text-white!'}"
+                  onclick={() => selectTab(tab.id)}
+                >
+                  {tab.name}
+                </button>
+              {/each}
+            </div>
+
+            <div class="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-2.5">
+              <p class="text-xs text-gray-600 dark:text-[#d1d5db]!">These settings apply to text that Harper recognizes as {nameOfLanguage(rulesLanguage)}.</p>
+              {#if rulesReady && (rules.language === 'en' || rules.dialects.length > 0)}
+                <div class="flex items-center gap-2 text-sm">
+                  <span aria-hidden="true">Dialect</span>
+                  {@render dialectSelect({ 'aria-label': 'Dialect' })}
+                </div>
+              {/if}
+            </div>
+          {/if}
 
           <div class="flex shrink-0 flex-wrap items-center gap-2.5">
             <Input
@@ -706,8 +832,8 @@ async function removeWeirpack(id: string) {
               size="sm"
               class="min-w-12rem flex-1 outline-none! focus:border-primary! focus:ring-0! focus-visible:ring-2! focus-visible:ring-primary!"
             />
-            <Button size="sm" class="cursor-pointer bg-primary! text-black! hover:bg-primary/85! outline-none! focus:outline-none! focus:ring-0! focus-visible:ring-2! focus-visible:ring-primary!" on:click={() => { resetRulesToDefaults(); statusMessage = 'All rules reset to defaults.'; }}>Reset to Defaults</Button>
-            <Button size="sm" color="white" class="cursor-pointer outline-none! focus:outline-none! focus:ring-0! focus-visible:ring-2! focus-visible:ring-primary!" on:click={toggleAllRules}>
+            <Button size="sm" class="cursor-pointer bg-primary! text-black! hover:bg-primary/85! outline-none! focus:outline-none! focus:ring-0! focus-visible:ring-2! focus-visible:ring-primary!" disabled={!rulesReady} on:click={() => { resetRulesToDefaults(); statusMessage = 'All rules reset to defaults.'; }}>Reset to Defaults</Button>
+            <Button size="sm" color="white" class="cursor-pointer outline-none! focus:outline-none! focus:ring-0! focus-visible:ring-2! focus-visible:ring-primary!" disabled={!rulesReady} on:click={toggleAllRules}>
               {anyRulesEnabled ? 'Disable All Rules' : 'Enable All Rules'}
             </Button>
           </div>
@@ -715,22 +841,28 @@ async function removeWeirpack(id: string) {
           <!-- svelte-ignore a11y_no_noninteractive_tabindex (scrollable region must be keyboard-focusable) -->
           <div
             id="rules-list"
-            role="region"
-            aria-label="Rules"
+            role={showTabs ? 'tabpanel' : 'region'}
+            aria-label={showTabs ? `Rules for ${nameOfLanguage(rulesLanguage)}` : 'Rules'}
             tabindex="0"
             class="rule-scroll min-h-0 flex-1 space-y-4 overflow-y-auto rounded-md pr-1 [scrollbar-width:thin] focus-visible:outline focus-visible:outline-offset-2 focus-visible:outline-primary"
           >
-            {#key displayStructuredSettings.length}
-              <StructuredRuleSettings
-                settings={displayStructuredSettings}
-                {lintConfig}
-                {lintDescriptions}
-                {searchQueryLower}
-                {expandedGroups}
-                handleLintConfigChange={updateLintConfig}
-                handleToggleGroup={toggleGroup}
-              />
-            {/key}
+            {#if rulesError}
+              <p role="alert" class="text-sm text-red-600 dark:text-red-300!">Could not load the rules for {nameOfLanguage(rulesLanguage)}: {rulesError}</p>
+            {:else if !rulesReady}
+              <p role="status" class="text-sm text-gray-600 dark:text-[#d1d5db]!">Loading the rules for {nameOfLanguage(rulesLanguage)}…</p>
+            {:else}
+              {#key `${rules.language} ${displayStructuredSettings.length}`}
+                <StructuredRuleSettings
+                  settings={displayStructuredSettings}
+                  {lintConfig}
+                  lintDescriptions={rules.descriptions}
+                  {searchQueryLower}
+                  {expandedGroups}
+                  handleLintConfigChange={updateLintConfig}
+                  handleToggleGroup={toggleGroup}
+                />
+              {/key}
+            {/if}
           </div>
         </Card>
 
@@ -743,8 +875,14 @@ async function removeWeirpack(id: string) {
 
             <div class="flex items-center justify-between gap-4">
               <div class="flex flex-col">
-                <h3 id="language-label" class="text-base font-semibold">{autoLanguage && installedLanguages.length > 0 ? 'Language for short text' : 'Language to check'}</h3>
-                <p id="language-desc" class="text-xs text-gray-600 dark:text-[#d1d5db]!">English is built in. Other languages are plugins you add below. The rules and ignored suggestions on this page belong to this language.</p>
+                <h3 id="language-label" class="text-base font-semibold">{showTabs ? 'Language for short text' : 'Language to check'}</h3>
+                <p id="language-desc" class="text-xs text-gray-600 dark:text-[#d1d5db]!">
+                  {#if showTabs}
+                    Used only when a text is too short to tell its language. It does not change which rules you see.
+                  {:else}
+                    English is built in. Other languages are plugins you add below. The rules and ignored suggestions on this page belong to this language.
+                  {/if}
+                </p>
               </div>
               <Select
                 size="sm"
@@ -754,9 +892,8 @@ async function removeWeirpack(id: string) {
                 aria-labelledby="language-label" aria-describedby="language-desc"
                 on:change={(e) => changeLanguage((e.detail.target as HTMLSelectElement).value)}
               >
-                <option value="en">English</option>
-                {#each installedLanguages as plugin}
-                  <option value={plugin.id}>{plugin.name}</option>
+                {#each languages as { id, name } (id)}
+                  <option value={id}>{name}</option>
                 {/each}
               </Select>
             </div>
@@ -887,38 +1024,13 @@ async function removeWeirpack(id: string) {
 
             <div class="divide-y divide-gray-100 dark:divide-slate-800/60">
               <!-- Dialect of the language being checked -->
-              {#if language === 'en' || pluginDialects.length > 0}
+              {#if !showTabs && rulesReady && (language === 'en' || rules.dialects.length > 0)}
               <div class="flex items-center justify-between gap-4 py-3.5">
                 <div class="flex flex-col">
                   <h3 id="dialect-label" class="text-base font-semibold">Selected Language's Dialect</h3>
-                  <p id="dialect-desc" class="text-xs text-gray-600 dark:text-[#d1d5db]!">Select target spelling and grammar rules for {languageName}.</p>
+                  <p id="dialect-desc" class="text-xs text-gray-600 dark:text-[#d1d5db]!">Select target spelling and grammar rules for {nameOfLanguage(language)}.</p>
                 </div>
-                {#if language === 'en'}
-                <Select
-                  size="sm"
-                  class="h-9 w-48 shrink-0 outline-none! focus:border-primary! focus:ring-0! focus-visible:ring-2! focus-visible:ring-primary!"
-                  bind:value={dialect}
-              aria-labelledby="dialect-label" aria-describedby="dialect-desc"
-                >
-                  <option value={Dialect.American}>American English</option>
-                  <option value={Dialect.British}>British English</option>
-                  <option value={Dialect.Australian}>Australian English</option>
-                  <option value={Dialect.Canadian}>Canadian English</option>
-                  <option value={Dialect.Indian}>Indian English</option>
-                </Select>
-                {:else}
-                <Select
-                  size="sm"
-                  class="h-9 w-48 shrink-0 outline-none! focus:border-primary! focus:ring-0! focus-visible:ring-2! focus-visible:ring-primary!"
-                  value={pluginDialect}
-                  on:change={(e) => changePluginDialect((e.detail.target as HTMLSelectElement).value)}
-              aria-labelledby="dialect-label" aria-describedby="dialect-desc"
-                >
-                  {#each pluginDialects as d (d.id)}
-                    <option value={d.id}>{d.name}</option>
-                  {/each}
-                </Select>
-                {/if}
+                {@render dialectSelect({ 'aria-labelledby': 'dialect-label', 'aria-describedby': 'dialect-desc' })}
               </div>
               {/if}
 
@@ -1197,19 +1309,21 @@ async function removeWeirpack(id: string) {
                 </p>
                 {#if installedLanguages.length > 0}
                   <div class="flex flex-wrap gap-2">
+                    {#each showTabs ? tabs.map(({ id }) => id) : [language] as lang (lang)}
+                      <Button
+                        size="sm"
+                        disabled={clearingIgnoredSuggestions}
+                        aria-describedby="ignored-suggestions-desc"
+                        on:click={() => clearIgnoredSuggestions(lang)}
+                      >
+                        {clearingIgnoredSuggestions ? 'Clearing…' : `Clear for ${nameOfLanguage(lang)}`}
+                      </Button>
+                    {/each}
                     <Button
                       size="sm"
                       disabled={clearingIgnoredSuggestions}
                       aria-describedby="ignored-suggestions-desc"
-                      on:click={() => clearIgnoredSuggestions(false)}
-                    >
-                      {clearingIgnoredSuggestions ? 'Clearing…' : `Clear for ${currentLanguageName()}`}
-                    </Button>
-                    <Button
-                      size="sm"
-                      disabled={clearingIgnoredSuggestions}
-                      aria-describedby="ignored-suggestions-desc"
-                      on:click={() => clearIgnoredSuggestions(true)}
+                      on:click={() => clearIgnoredSuggestions()}
                     >
                       {clearingIgnoredSuggestions ? 'Clearing…' : 'Clear for all languages'}
                     </Button>
@@ -1219,7 +1333,7 @@ async function removeWeirpack(id: string) {
                     size="sm"
                     disabled={clearingIgnoredSuggestions}
                     aria-describedby="ignored-suggestions-desc"
-                    on:click={() => clearIgnoredSuggestions(false)}
+                    on:click={() => clearIgnoredSuggestions(language)}
                   >
                     {clearingIgnoredSuggestions ? 'Clearing…' : 'Clear ignored suggestions'}
                   </Button>
@@ -1254,7 +1368,7 @@ async function removeWeirpack(id: string) {
                 <a href="https://writewithharper.com/docs/weir#Weirpacks" target="_blank" rel="noopener" class="text-primary hover:underline">
                   What is a Weirpack?
                 </a>
-                {#if language !== 'en'}
+                {#if language !== 'en' || showTabs}
                   <br />Weirpacks are rules for English and apply only when English is checked.
                 {/if}
               </p>
@@ -1263,7 +1377,7 @@ async function removeWeirpack(id: string) {
                 type="file"
                 accept=".weirpack,application/zip"
                 multiple
-                disabled={weirpackBusy || language !== 'en'}
+                disabled={weirpackBusy || !(language === 'en' || showTabs)}
                 bind:this={fileInputRef}
                 onchange={handleWeirpackUpload}
                 class="hidden"
@@ -1272,7 +1386,7 @@ async function removeWeirpack(id: string) {
               <Button
                 size="sm"
                 class="h-9 w-48 shrink-0 cursor-pointer text-xs font-semibold bg-primary! text-black! hover:bg-primary/85! outline-none! focus:outline-none! focus:ring-0! focus-visible:ring-2! focus-visible:ring-primary!"
-                disabled={weirpackBusy || language !== 'en'}
+                disabled={weirpackBusy || !(language === 'en' || showTabs)}
                 on:click={() => fileInputRef?.click()}
               >
                 {weirpackBusy ? 'Uploading...' : 'Browse Weirpacks'}

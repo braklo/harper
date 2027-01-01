@@ -44,11 +44,13 @@ import {
 	type GetInstalledOnRequest,
 	type GetInstalledOnResponse,
 	type GetIsolateEnglishResponse,
+	type GetLanguageRequest,
 	type GetLanguageResponse,
 	type GetLintDescriptionsRequest,
 	type GetLintDescriptionsResponse,
 	type GetReviewedRequest,
 	type GetReviewedResponse,
+	type GetStructuredConfigRequest,
 	type GetStructuredConfigResponse,
 	type GetUserDictionaryResponse,
 	type GetWeirpacksResponse,
@@ -300,7 +302,7 @@ function handleRequest(message: Request, sender?: chrome.runtime.MessageSender):
 		case 'getConfig':
 			return handleGetConfig(message);
 		case 'getStructuredConfig':
-			return handleGetStructuredConfig();
+			return handleGetStructuredConfig(message);
 		case 'setConfig':
 			return handleSetConfig(message);
 		case 'setRuleEnabled':
@@ -312,7 +314,7 @@ function handleRequest(message: Request, sender?: chrome.runtime.MessageSender):
 		case 'getDialect':
 			return handleGetDialect(message);
 		case 'getLanguage':
-			return handleGetLanguage();
+			return handleGetLanguage(message);
 		case 'detectLanguage':
 			return handleDetectLanguage(message);
 		case 'setLanguage':
@@ -518,6 +520,18 @@ function getSideLinter(lang: string): Promise<BuiltLinter> {
 	return built;
 }
 
+/**
+ * The linter of `lang`, the set language when not given. Call it once the linter is ready. From
+ * within the `linterReady` chain that is so, and waiting for it there would never end.
+ */
+async function linterFor(lang = language): Promise<{ linter: Linter; language: string }> {
+	if (lang === language) return { linter, language };
+	const side = await getSideLinter(lang);
+	// Without its plugin it is the English linter, and English settings would change instead.
+	if (side.language !== lang) throw new Error(`The language plugin '${lang}' is not installed.`);
+	return side;
+}
+
 async function getSideRuleLabels(lang: string): Promise<Record<string, string>> {
 	return (await getSideLinter(lang)).ruleLabels;
 }
@@ -530,7 +544,8 @@ function dropSideLinters() {
 	}
 }
 
-// A side linter is configured when it is built, so a change of the settings drops it.
+// A side linter is configured when it is built, so a change of the settings drops it. The rules and
+// the dialect of a plugin language are changed in its linter too, so it can stay.
 chrome.storage.onChanged.addListener((changes, areaName) => {
 	if (areaName !== 'local') {
 		return;
@@ -538,8 +553,8 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
 	if (changes.autoLanguage != null) {
 		showLanguageOnIcon().catch((err) => console.error('Failed to show the language:', err));
 	}
-	const settings = ['language', 'dialect', 'lintConfig', 'userDictionary', WEIRPACKS_KEY];
-	if (Object.keys(changes).some((key) => settings.includes(key.split(':')[0]))) {
+	const settings = ['language', 'dialect', 'userDictionary', WEIRPACKS_KEY];
+	if (Object.keys(changes).some((key) => settings.includes(key))) {
 		dropSideLinters();
 	}
 });
@@ -598,48 +613,39 @@ function getParentDomain(sender?: chrome.runtime.MessageSender): string | null {
 	}
 }
 
-async function handleGetConfig(_req: GetConfigRequest): Promise<GetConfigResponse> {
+async function handleGetConfig(req: GetConfigRequest): Promise<GetConfigResponse> {
 	await ensureLinterReady();
-	return { kind: 'getConfig', config: await getLintConfig() };
+	const { linter: of, language: lang } = await linterFor(req.language);
+	return { kind: 'getConfig', config: await getLintConfig(of, lang) };
 }
 
-async function handleGetStructuredConfig(): Promise<GetStructuredConfigResponse> {
+async function handleGetStructuredConfig(
+	req: GetStructuredConfigRequest,
+): Promise<GetStructuredConfigResponse> {
 	await ensureLinterReady();
+	const { linter: of } = await linterFor(req.language);
 	return {
 		kind: 'getStructuredConfig',
-		config: JSON.parse(await linter.getStructuredLintConfigJSON()),
+		config: JSON.parse(await of.getStructuredLintConfigJSON()),
 	};
 }
 
 async function handleSetConfig(req: SetConfigRequest): Promise<UnitResponse> {
-	await ensureLinterReady();
-	await setLintConfig(req.config);
+	await changeLintConfig(req.config, req.language);
 
 	return createUnitResponse();
 }
 
 async function handleSetRuleEnabled(req: SetRuleEnabledRequest): Promise<UnitResponse> {
-	await ensureLinterReady();
-	const lang = lintLanguages.get(req.contextHash ?? '') ?? language;
-	if (lang === language) {
-		await setLintConfig({ ...(await getLintConfig()), [req.ruleId]: req.enabled });
-	} else {
-		const { linter: side } = await getSideLinter(lang);
-		await side.setLintConfig({
-			...(await getLintConfig(side, lang)),
-			[req.ruleId]: req.enabled,
-		});
-		await chrome.storage.local.set({
-			[languageKey('lintConfig', lang)]: await side.getLintConfigAsJSON(),
-		});
-	}
+	await changeLintConfig({ [req.ruleId]: req.enabled }, lintLanguages.get(req.contextHash ?? ''));
 
 	return createUnitResponse();
 }
 
-async function handleGetLanguage(): Promise<GetLanguageResponse> {
+async function handleGetLanguage(req: GetLanguageRequest): Promise<GetLanguageResponse> {
 	await ensureLinterReady();
-	const plugin = linter instanceof PluginLinter ? linter : null;
+	const { linter: of } = await linterFor(req.dialectsOf);
+	const plugin = of instanceof PluginLinter ? of : null;
 	const installed = await listPlugins();
 	return {
 		kind: 'getLanguage',
@@ -665,13 +671,14 @@ async function handleSetPluginDialect(req: SetPluginDialectRequest): Promise<Uni
 	// A plugin takes the dialect with each lint request, so the linter is not rebuilt. The dialect
 	// is stored after the linter has it, so content scripts that re-lint on the change get it.
 	const changed = linterReady.then(async () => {
-		if (!(linter instanceof PluginLinter)) return;
-		const { dialects } = await linter.info();
+		const { linter: of, language: lang } = await linterFor(req.language);
+		if (!(of instanceof PluginLinter)) return;
+		const { dialects } = await of.info();
 		if (!dialects.some((d) => d.id === req.dialect)) {
-			throw new Error(`The language '${language}' has no dialect '${req.dialect}'.`);
+			throw new Error(`The language '${lang}' has no dialect '${req.dialect}'.`);
 		}
-		await linter.setPluginDialect(req.dialect);
-		await chrome.storage.local.set({ [languageKey('dialect')]: req.dialect });
+		await of.setPluginDialect(req.dialect);
+		await chrome.storage.local.set({ [languageKey('dialect', lang)]: req.dialect });
 	});
 	linterReady = changed.catch((err) => console.error('Failed to set the dialect:', err));
 	await changed;
@@ -684,8 +691,12 @@ async function handleSetDialect(req: SetDialectRequest): Promise<UnitResponse> {
 	// `linterReady` chain could run alongside a language switch, and the two builds then dispose
 	// each other's linter; an unchanged dialect needs no rebuild at all.
 	const changed = linterReady.then(async () => {
-		if (req.dialect !== (await getDialect())) {
+		if (req.dialect === (await getDialect())) return;
+		if (language === 'en') {
 			await setDialect(req.dialect);
+		} else {
+			// Only the English linter has it. It is a side linter now, dropped when this is stored.
+			await chrome.storage.local.set({ dialect: req.dialect });
 		}
 	});
 	linterReady = changed.catch((err) => console.error('Failed to set dialect:', err));
@@ -719,24 +730,23 @@ async function handleSetDelay(req: SetDelayRequest): Promise<UnitResponse> {
 }
 
 /**
- * Reset the ignored suggestions of the current language, or of every language, and acknowledge
- * only after the reset is saved.
+ * Reset the ignored suggestions of one language, or of every language, and acknowledge only after
+ * the reset is saved.
  */
 async function handleClearIgnoredLints(
 	req: ClearIgnoredLintsRequest,
 ): Promise<ClearIgnoredLintsResponse> {
 	try {
 		await ensureLinterReady();
-		await linter.clearIgnoredLints();
-		await setIgnoredLints(await linter.exportIgnoredLints());
+		const languages = new Set([req.language ?? language]);
 		if (req.allLanguages) {
-			const current = languageKey('ignoredLints');
-			const all = await chrome.storage.local.get();
-			const others = Object.keys(all).filter(
-				(key) => (key === 'ignoredLints' || key.startsWith('ignoredLints:')) && key !== current,
-			);
-			await chrome.storage.local.remove(others);
+			for (const lang of sideLinters.keys()) languages.add(lang);
+			for (const key of Object.keys(await chrome.storage.local.get())) {
+				const [name, lang = 'en'] = key.split(':');
+				if (name === 'ignoredLints') languages.add(lang);
+			}
 		}
+		for (const lang of languages) await clearIgnoredLints(lang);
 		return { kind: 'clearIgnoredLints', success: true };
 	} catch (error) {
 		console.error('Failed to clear ignored suggestions:', error);
@@ -746,17 +756,9 @@ async function handleClearIgnoredLints(
 
 async function handleIgnoreLint(req: IgnoreLintRequest): Promise<UnitResponse> {
 	await ensureLinterReady();
-	const lang = lintLanguages.get(req.contextHash) ?? language;
-	if (lang === language) {
-		await linter.ignoreLintHash(BigInt(req.contextHash));
-		await setIgnoredLints(await linter.exportIgnoredLints());
-	} else {
-		const { linter: side } = await getSideLinter(lang);
-		await side.ignoreLintHash(BigInt(req.contextHash));
-		await chrome.storage.local.set({
-			[languageKey('ignoredLints', lang)]: await side.exportIgnoredLints(),
-		});
-	}
+	const { linter: of, language: lang } = await linterFor(lintLanguages.get(req.contextHash));
+	await of.ignoreLintHash(BigInt(req.contextHash));
+	await storeIgnoredLints(of, lang);
 
 	return createUnitResponse();
 }
@@ -868,12 +870,13 @@ async function handleSetDefaultStatus(req: SetDefaultStatusRequest): Promise<Uni
 }
 
 async function handleGetLintDescriptions(
-	_req: GetLintDescriptionsRequest,
+	req: GetLintDescriptionsRequest,
 ): Promise<GetLintDescriptionsResponse> {
 	await ensureLinterReady();
+	const { linter: of } = await linterFor(req.language);
 	return {
 		kind: 'getLintDescriptions',
-		descriptions: await linter.getLintDescriptionsHTML(),
+		descriptions: await of.getLintDescriptionsHTML(),
 	};
 }
 
@@ -1118,11 +1121,12 @@ async function handleAddWeirpack(
 
 async function addWeirpack(req: AddWeirpackRequest): Promise<void> {
 	await ensureLinterReady();
-	if (language !== 'en') {
+	if (language !== 'en' && !(await getAutoLanguage())) {
 		throw new Error('Weirpacks are rules for English. Switch the language to English to add one.');
 	}
 	const bytes = Uint8Array.from(req.bytes);
-	const failures = await linter.loadWeirpackFromBytes(bytes);
+	const { linter: english } = await linterFor('en');
+	const failures = await english.loadWeirpackFromBytes(bytes);
 	if (failures !== undefined) {
 		throw new Error(
 			`This Weirpack has failing tests (${Object.keys(failures).length} rule(s) failed) and was not loaded.`,
@@ -1163,41 +1167,67 @@ async function handleRemoveWeirpack(req: RemoveWeirpackRequest): Promise<UnitRes
 	return createUnitResponse();
 }
 
-/** Set the lint configuration inside the global `linter` and in permanent storage. */
-async function setLintConfig(lintConfig: LintConfig): Promise<void> {
-	await linter.setLintConfig(lintConfig);
-	linterHasPersistedState = true;
+let lintConfigChange: Promise<void> = Promise.resolve();
 
-	const json = await linter.getLintConfigAsJSON();
-
-	await chrome.storage.local.set({ [languageKey('lintConfig')]: json });
+/**
+ * Change some rules of one language, the set one when not given, in its linter and in permanent
+ * storage. The changes go one by one, so that each starts from what the one before it stored: a
+ * rule can be turned off next to a text while the options page is open.
+ */
+function changeLintConfig(changes: LintConfig, lang?: string): Promise<void> {
+	const changed = lintConfigChange.then(async () => {
+		await ensureLinterReady();
+		const { linter: of, language: changedLanguage } = await linterFor(lang);
+		await of.setLintConfig({ ...(await getLintConfig(of, changedLanguage)), ...changes });
+		linterHasPersistedState = true;
+		await chrome.storage.local.set({
+			[languageKey('lintConfig', changedLanguage)]: await of.getLintConfigAsJSON(),
+		});
+	});
+	lintConfigChange = changed.catch(() => {});
+	return changed;
 }
 
 /** Get the lint configuration from permanent storage. */
-async function getLintConfig(of: Linter = linter, lang = language): Promise<LintConfig> {
-	const json = await of.getLintConfigAsJSON();
+async function getLintConfig(of: Linter, lang: string): Promise<LintConfig> {
+	const current: LintConfig = JSON.parse(await of.getLintConfigAsJSON());
 	const key = languageKey('lintConfig', lang);
-	const resp = await chrome.storage.local.get({ [key]: json });
-	return JSON.parse(resp[key]);
+	const { [key]: saved } = await chrome.storage.local.get({ [key]: '{}' });
+	// Settings saved by an older version lack the rules added since, and those of a Weirpack added
+	// since. List them too, as the linter has them, so every rule shows up in the options.
+	const unset = Object.fromEntries(
+		Object.keys(await of.getDefaultLintConfig()).map((rule) => [rule, null]),
+	);
+	return { ...unset, ...current, ...JSON.parse(saved) };
 }
 
 /**
- * Update the linter's ignored suggestions and save them to permanent storage.
+ * Save the linter's ignored suggestions to permanent storage.
  *
  * Each language keeps its own list: the English linter and a language plugin hash suggestions
  * differently and store the hashes in different formats.
  */
-async function setIgnoredLints(state: string): Promise<void> {
-	await linter.importIgnoredLints(state);
+async function storeIgnoredLints(of: Linter, lang: string): Promise<void> {
 	linterHasPersistedState = true;
+	await chrome.storage.local.set({
+		[languageKey('ignoredLints', lang)]: await of.exportIgnoredLints(),
+	});
+}
 
-	const json = await linter.exportIgnoredLints();
-
-	await chrome.storage.local.set({ [languageKey('ignoredLints')]: json });
+/** Clear the ignored suggestions of `lang` in its linter, if it has one, and in storage. */
+async function clearIgnoredLints(lang: string): Promise<void> {
+	if (lang !== language && !sideLinters.has(lang)) {
+		// Not worth loading the language for.
+		await chrome.storage.local.remove(languageKey('ignoredLints', lang));
+		return;
+	}
+	const { linter: of } = await linterFor(lang);
+	await of.clearIgnoredLints();
+	await storeIgnoredLints(of, lang);
 }
 
 /** Get the ignored lint state from permanent storage. */
-async function getIgnoredLints(of: Linter = linter, lang = language): Promise<string> {
+async function getIgnoredLints(of: Linter, lang: string): Promise<string> {
 	const key = languageKey('ignoredLints', lang);
 	const resp = await chrome.storage.local.get([key, 'ignoredLints']);
 	if (typeof resp[key] === 'string') return resp[key];
@@ -1329,9 +1359,11 @@ async function buildLinter(
 	await Promise.all([
 		loadIgnoredLints(built, lang),
 		getUserDictionary().then((u) => built.importWords(u)),
-		getLintConfig(built, lang).then((c) => built.setLintConfig(c)),
-		// Weirpacks are Weir rules for English.
-		lang === 'en' ? loadStoredWeirpacksIntoLinter(built) : Promise.resolve(),
+		// Weirpacks are Weir rules for English. Loading one turns its rules on, and setting the rules
+		// replaces them all, so the Weirpacks come first.
+		(lang === 'en' ? loadStoredWeirpacksIntoLinter(built) : Promise.resolve())
+			.then(() => getLintConfig(built, lang))
+			.then((c) => built.setLintConfig(c)),
 	]);
 
 	await built.setup();
