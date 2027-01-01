@@ -7,6 +7,8 @@
 const files = ['__HARPER_CONTENT_SCRIPT__'];
 // The strip above the message body that shows what Harper found in the subject (subject-strip.js).
 const SUBJECT_STRIP = '/thunderbird-subject-strip.js';
+// The label with the language at the cursor, in the corner of the message body.
+const LANGUAGE_LABEL = '/thunderbird-language-label.js';
 
 (async () => {
 	try {
@@ -14,10 +16,12 @@ const SUBJECT_STRIP = '/thunderbird-subject-strip.js';
 			await browser.scripting.compose.registerScripts([
 				{ id: 'harper-compose', js: files },
 				{ id: 'harper-subject-strip', js: [SUBJECT_STRIP] },
+				{ id: 'harper-language-label', js: [LANGUAGE_LABEL] },
 			]);
 		} else {
 			await browser.composeScripts.register({ js: files.map((file) => ({ file })) });
 			await browser.composeScripts.register({ js: [{ file: SUBJECT_STRIP }] });
+			await browser.composeScripts.register({ js: [{ file: LANGUAGE_LABEL }] });
 		}
 	} catch (e) {
 		console.error('[harper] compose script registration failed', e);
@@ -79,7 +83,9 @@ function mirrorSoon() {
 
 mirrorSoon();
 browser.storage.onChanged.addListener((changes, area) => {
-	if (area === 'local' && (changes.dialect || changes.language)) mirrorSoon();
+	if (area === 'local' && (changes.dialect || changes.language || changes.autoLanguage)) {
+		mirrorSoon();
+	}
 });
 
 // Settings link in the popup (see popup.js): open the settings page as a tab in a main window,
@@ -115,8 +121,8 @@ async function openOptionsInMainWindow() {
 // The subject line. Compose scripts run only in the document of the message body, so the subject
 // field is out of Harper's reach there. While a compose window is open, read its subject every
 // SUBJECT_POLL_MS, lint it when it changes and send the findings to the strip above the message body
-// (subject-strip.js), which lists them and can write a suggestion back. The compose window's button
-// keeps showing the language.
+// (subject-strip.js), which lists them, names the subject's language and can write a suggestion back.
+// The compose window's button keeps showing the chosen language.
 //
 // The linter answers runtime messages in the extension's own background script, and a page does not
 // receive its own runtime messages, so the requests go through a hidden extension page
@@ -138,10 +144,20 @@ function lintRelay() {
 }
 
 async function lintSubject(subject) {
-	if (subject.trim() === '') return [];
+	if (subject.trim() === '') return { findings: [], unchecked: false, language: '' };
 	const win = await lintRelay();
 	const response = await win.harperLintText(subject);
-	return globalThis.harperSubject.subjectFindings(response?.lints);
+	const { subjectFindings, subjectUnchecked, subjectLanguage } = globalThis.harperSubject;
+	const known = await win.harperSend({ kind: 'getLanguage' });
+	const detected = known.auto
+		? (await win.harperSend({ kind: 'detectLanguage', text: subject, cursor: subject.length }))
+				.language
+		: known.language;
+	return {
+		findings: subjectFindings(response?.lints),
+		unchecked: subjectUnchecked(response?.lints),
+		language: subjectLanguage(known, detected),
+	};
 }
 
 // Compose tab id -> ports of its strips (one per compose document).
@@ -149,7 +165,7 @@ const strips = new Map();
 
 function showSubjectFindings(tabId, entry) {
 	for (const port of strips.get(tabId) ?? []) {
-		port.postMessage({ kind: 'subject', subject: entry.subject, findings: entry.findings });
+		port.postMessage({ kind: 'subject', ...entry });
 	}
 }
 
@@ -157,7 +173,7 @@ async function checkSubject(tabId, force = false) {
 	const { subject = '' } = await browser.compose.getComposeDetails(tabId);
 	const known = subjects.get(tabId);
 	if (!force && known?.subject === subject) return known;
-	const entry = { subject, findings: await lintSubject(subject) };
+	const entry = { subject, ...(await lintSubject(subject)) };
 	subjects.set(tabId, entry);
 	showSubjectFindings(tabId, entry);
 	return entry;
@@ -185,7 +201,8 @@ browser.tabs.onCreated.addListener((tab) => {
 	if (tab.type === 'messageCompose') startSubjectPolling();
 });
 // A new language, dialect, dictionary or rule set: lint every subject again.
-const LINT_SETTINGS = /^(language|dialect|lintConfig|userDictionary|ignoredLints|isolateEnglish)/;
+const LINT_SETTINGS =
+	/^(language|autoLanguage|dialect|lintConfig|userDictionary|ignoredLints|isolateEnglish)/;
 browser.storage.onChanged.addListener((changes, area) => {
 	if (area !== 'local' || !Object.keys(changes).some((key) => LINT_SETTINGS.test(key))) return;
 	for (const entry of subjects.values()) entry.subject = null;
@@ -209,7 +226,7 @@ browser.runtime.onConnect.addListener((port) => {
 		try {
 			if (msg.kind === 'get') {
 				const entry = await checkSubject(tabId);
-				port.postMessage({ kind: 'subject', subject: entry.subject, findings: entry.findings });
+				port.postMessage({ kind: 'subject', ...entry });
 			} else if (msg.kind === 'apply') {
 				const { subject } = await browser.compose.getComposeDetails(tabId);
 				// The subject changed since the strip got it: show the new findings instead.
