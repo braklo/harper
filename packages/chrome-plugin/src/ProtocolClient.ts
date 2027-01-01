@@ -80,17 +80,19 @@ export default class ProtocolClient {
 		});
 	}
 
-	public static async getLintConfig(): Promise<LintConfig> {
-		return (await chrome.runtime.sendMessage({ kind: 'getConfig' })).config;
+	/** The rules of `language`, the set language when not given. */
+	public static async getLintConfig(language?: string): Promise<LintConfig> {
+		return (await chrome.runtime.sendMessage({ kind: 'getConfig', language })).config;
 	}
 
-	public static async getStructuredLintConfig(): Promise<StructuredLintConfig> {
-		return (await chrome.runtime.sendMessage({ kind: 'getStructuredConfig' })).config;
+	public static async getStructuredLintConfig(language?: string): Promise<StructuredLintConfig> {
+		return (await chrome.runtime.sendMessage({ kind: 'getStructuredConfig', language })).config;
 	}
 
-	public static async setLintConfig(lintConfig: LintConfig): Promise<void> {
+	/** Change these rules of `language`, the set language when not given, and no others. */
+	public static async setLintConfig(changes: LintConfig, language?: string): Promise<void> {
 		this.lintCache.clear();
-		await chrome.runtime.sendMessage({ kind: 'setConfig', config: lintConfig });
+		await chrome.runtime.sendMessage({ kind: 'setConfig', config: changes, language });
 	}
 
 	/** `contextHash` of the finding the rule is changed from: with more than one language in a
@@ -104,8 +106,9 @@ export default class ProtocolClient {
 		await chrome.runtime.sendMessage({ kind: 'setRuleEnabled', ruleId, enabled, contextHash });
 	}
 
-	public static async getLintDescriptions(): Promise<Record<string, string>> {
-		return (await chrome.runtime.sendMessage({ kind: 'getLintDescriptions' })).descriptions;
+	public static async getLintDescriptions(language?: string): Promise<Record<string, string>> {
+		return (await chrome.runtime.sendMessage({ kind: 'getLintDescriptions', language }))
+			.descriptions;
 	}
 
 	public static async getDialect(): Promise<Dialect> {
@@ -117,8 +120,11 @@ export default class ProtocolClient {
 		await chrome.runtime.sendMessage({ kind: 'setDialect', dialect });
 	}
 
-	/** The language being checked (`en` or a plugin id) and the language plugins installed. */
-	public static async getLanguage(): Promise<{
+	/**
+	 * The language being checked (`en` or a plugin id) and the language plugins installed, with the
+	 * dialects of `dialectsOf`, the language being checked when not given.
+	 */
+	public static async getLanguage(dialectsOf?: string): Promise<{
 		language: string;
 		auto: boolean;
 		installed: InstalledPlugin[];
@@ -129,6 +135,7 @@ export default class ProtocolClient {
 		const { language, auto, installed, missing, dialects, dialect } =
 			await chrome.runtime.sendMessage({
 				kind: 'getLanguage',
+				dialectsOf,
 			});
 		return {
 			language,
@@ -148,9 +155,9 @@ export default class ProtocolClient {
 		return (await chrome.runtime.sendMessage({ kind: 'detectLanguage', text, cursor })).language;
 	}
 
-	public static async setPluginDialect(dialect: string): Promise<void> {
+	public static async setPluginDialect(dialect: string, language?: string): Promise<void> {
 		this.lintCache.clear();
-		await chrome.runtime.sendMessage({ kind: 'setPluginDialect', dialect });
+		await chrome.runtime.sendMessage({ kind: 'setPluginDialect', dialect, language });
 	}
 
 	public static async setLanguage(language: string): Promise<void> {
@@ -285,11 +292,15 @@ export default class ProtocolClient {
 	}
 
 	/**
-	 * Clear and persist ignored suggestions for all websites, in the current language or in every
-	 * language. Open pages may need a reload.
+	 * Clear and persist ignored suggestions for all websites, in `language` or, when not given, in
+	 * every language. Open pages may need a reload.
 	 */
-	public static async clearIgnoredLints(allLanguages = false): Promise<void> {
-		const response = await chrome.runtime.sendMessage({ kind: 'clearIgnoredLints', allLanguages });
+	public static async clearIgnoredLints(language?: string): Promise<void> {
+		const response = await chrome.runtime.sendMessage({
+			kind: 'clearIgnoredLints',
+			language,
+			allLanguages: language == null,
+		});
 		if (response?.kind !== 'clearIgnoredLints' || !response.success) {
 			throw new Error('Could not clear ignored suggestions. Please try again.');
 		}

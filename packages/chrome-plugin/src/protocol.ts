@@ -97,8 +97,10 @@ export type LintResponse = {
 	lints: UnpackedLintGroups;
 };
 
+/** The rules of `language`, the set language when not given. */
 export type GetConfigRequest = {
 	kind: 'getConfig';
+	language?: string;
 };
 
 export type GetConfigResponse = {
@@ -108,6 +110,7 @@ export type GetConfigResponse = {
 
 export type GetStructuredConfigRequest = {
 	kind: 'getStructuredConfig';
+	language?: string;
 };
 
 export type GetStructuredConfigResponse = {
@@ -115,9 +118,11 @@ export type GetStructuredConfigResponse = {
 	config: StructuredLintConfig;
 };
 
+/** Change the rules in `config` for `language`; rules that are not in it stay as they are. */
 export type SetConfigRequest = {
 	kind: 'setConfig';
 	config: LintConfig;
+	language?: string;
 };
 
 export type SetRuleEnabledRequest = {
@@ -134,6 +139,8 @@ export type SetDialectRequest = {
 
 export type GetLanguageRequest = {
 	kind: 'getLanguage';
+	/** The language whose dialects to return, the set language when not given. */
+	dialectsOf?: string;
 };
 
 /** The language of the sentence at `cursor` (UTF-16 units) of the text of a field. */
@@ -163,10 +170,10 @@ export type GetLanguageResponse = {
 	installed: InstalledPlugin[];
 	/** The stored language when no plugin for it is installed, so English is checked instead. */
 	missing: string | null;
-	/** The dialects of the language plugin being checked; empty for English and for a plugin
-	 * without dialects (English dialects are `getDialect`'s). */
+	/** The dialects of the language asked for; empty for English and for a plugin without dialects
+	 * (English dialects are `getDialect`'s). */
 	dialects: PluginDialectInfo[];
-	/** The id of the plugin dialect being checked, one of `dialects`; `null` when there are none. */
+	/** The id of the dialect chosen for it, one of `dialects`; `null` when there are none. */
 	dialect: string | null;
 };
 
@@ -175,10 +182,11 @@ export type SetLanguageRequest = {
 	language: string;
 };
 
-/** Check the language plugin being checked in its dialect with this id. */
+/** Check `language`, the set language when not given, in its plugin's dialect with this id. */
 export type SetPluginDialectRequest = {
 	kind: 'setPluginDialect';
 	dialect: string;
+	language?: string;
 };
 
 export type GetOpenSuggestionsOnHoverRequest = {
@@ -211,6 +219,7 @@ export type SetDelayRequest = {
 
 export type GetLintDescriptionsRequest = {
 	kind: 'getLintDescriptions';
+	language?: string;
 };
 
 export type GetLintDescriptionsResponse = {
@@ -357,12 +366,13 @@ export type SetReviewedRequest = {
 };
 
 /**
- * Clear ignored suggestions across all websites without changing other settings: those of the
- * current language, or with `allLanguages` those of every language.
+ * Clear ignored suggestions across all websites without changing other settings: those of
+ * `language`, the set language when not given, or with `allLanguages` those of every language.
  */
 export type ClearIgnoredLintsRequest = {
 	kind: 'clearIgnoredLints';
 	allLanguages?: boolean;
+	language?: string;
 };
 
 export type ClearIgnoredLintsResponse = {
