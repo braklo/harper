@@ -4,6 +4,7 @@ import { Button } from 'components';
 import Fa from 'svelte-fa';
 import generateGreeting from '../generateGreeting';
 import ProtocolClient from '../ProtocolClient';
+import transmitsNoData from '../transmitsNoData';
 
 let { onReviewDomain }: { onReviewDomain: (works: boolean, domain: string) => void } = $props();
 
@@ -162,7 +163,7 @@ function daysSince(date: Date): number {
                 </div>
                 <Button on:click={openReviewPage}>Review</Button>
             </section>
-        {:else}
+        {:else if !transmitsNoData()}
             <!-- Review Section pinned at bottom -->
             <section
                 class="flex shrink-0 flex-row items-center justify-between gap-3 border-t border-gray-100 px-5 py-3 dark:border-slate-800 dark:bg-slate-900/50"
