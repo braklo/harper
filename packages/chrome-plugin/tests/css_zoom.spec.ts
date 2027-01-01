@@ -67,3 +67,48 @@ test('Positions highlights inside a scaled and zoomed ancestor.', async ({ page 
 	expect(Math.abs(scaled.y / ratio - reference.y)).toBeLessThan(2);
 	expect(Math.abs(scaled.width / ratio - reference.width)).toBeLessThan(2);
 });
+
+test('Highlights match the text of a zoomed textarea.', async ({ page }) => {
+	await page.goto('http://localhost:8081/css_zoom_text.html');
+
+	// Put the mistake far along the line, so differences in glyph widths add up.
+	const text = 'The quick brown fox jumps over the lazy dog, and then it took an test.';
+	const textareas = page.locator('textarea');
+	const count = await textareas.count();
+	for (let i = 0; i < count; i++) {
+		await replaceEditorContent(textareas.nth(i), text);
+	}
+
+	const highlights = getHarperHighlights(page);
+	await expect(highlights).toHaveCount(count, { timeout: 24000 });
+
+	// Where the mistake is in each textarea, measured on the copy next to it.
+	const expected = await page.evaluate(
+		([text, mistake]) =>
+			Array.from(document.querySelectorAll('textarea'), (textarea) => {
+				const copy = textarea.nextElementSibling as HTMLElement;
+				copy.textContent = text;
+				const range = document.createRange();
+				const start = text.lastIndexOf(mistake);
+				range.setStart(copy.firstChild!, start);
+				range.setEnd(copy.firstChild!, start + mistake.length);
+				const box = range.getBoundingClientRect();
+				const from = copy.getBoundingClientRect();
+				const to = textarea.getBoundingClientRect();
+				return { x: box.x - from.x + to.x, y: box.y - from.y + to.y, width: box.width };
+			}),
+		[text, 'an'] as const,
+	);
+
+	const actual = await highlights.evaluateAll((elements) =>
+		elements
+			.map((element) => element.getBoundingClientRect())
+			.map(({ x, y, width }) => ({ x, y, width }))
+			.sort((a, b) => a.y - b.y),
+	);
+
+	for (let i = 0; i < count; i++) {
+		expect(Math.abs(actual[i].x - expected[i].x), `x ${i}`).toBeLessThan(0.3);
+		expect(Math.abs(actual[i].width - expected[i].width), `width ${i}`).toBeLessThan(0.3);
+	}
+});
